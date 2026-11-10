@@ -5,7 +5,7 @@
 #
 # Enchaîne les étapes du pipeline :
 #   1. Collecte des données brutes  (Bash + curl)   → scripts/collect.sh
-#   2. Prétraitement                (Python/pandas) → à venir
+#   2. Prétraitement                (Python/pandas) → src/preprocess.py
 #   3. Indicateurs + dashboard      (Streamlit)     → à venir
 #
 # Usage : bash run.sh   ou   ./run.sh
@@ -28,6 +28,9 @@ fi
 # shellcheck source=config/config.env
 source "${PROJECT_ROOT}/config/config.env"
 
+# Dossiers transmis aux scripts Python (ils ne lisent pas config.env eux-mêmes)
+export RAW_DIR PROCESSED_DIR LOG_DIR
+
 # --- Fichier de log unique pour toute cette exécution -------------------------
 mkdir -p "${PROJECT_ROOT}/${LOG_DIR}"
 LOG_FILE="${PROJECT_ROOT}/${LOG_DIR}/pipeline_$(date '+%Y%m%d_%H%M%S').log"
@@ -49,7 +52,13 @@ main() {
     exit 1
   fi
 
-  # --- Étape 2 : prétraitement (Python) — à venir ---
+  # --- Étape 2 : prétraitement (Python) ---
+  find_python
+  if ! "$PYTHON_BIN" "${PROJECT_ROOT}/src/preprocess.py"; then
+    log_error "Étape 2 (prétraitement) en échec : arrêt du pipeline."
+    exit 1
+  fi
+
   # --- Étape 3 : indicateurs + dashboard Streamlit — à venir ---
 
   log_step "PIPELINE TERMINÉ EN $(( $(date +%s) - start_time )) SECONDES"
