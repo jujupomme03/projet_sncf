@@ -8,25 +8,28 @@ les met tous au même format, puis écrit dans data/processed/ :
 1. regularite_mensuelle.csv
    Une ligne = un mois x un périmètre (région ou liaison) x un type de train.
 
-     date               premier jour du mois (AAAA-MM-01)
-     annee              année (AAAA)
-     mois               numéro du mois (de 1 à 12)
-     nom_mois           nom du mois (Janvier à Décembre)
-     saison             Hiver, Printemps, Été ou Automne
-     type_train         "TER", "Intercités" ou "TGV"
-     perimetre          TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
-     region             TER : région actuelle (découpage 2016) ; vide sinon
-     gare_depart        Intercités/TGV ; vide pour le TER
-     gare_arrivee       Intercités/TGV ; vide pour le TER
-     service_tgv        TGV : "National" ou "International" ; vide sinon
-     trains_prevus      trains programmés
-     trains_circules    trains ayant réellement circulé
-     trains_annules     trains annulés
-     trains_a_l_heure   trains arrivés à l'heure (calcul = circulés - en retard)
-     trains_en_retard   trains arrivés en retard
-     taux_regularite    % de trains à l'heure parmi ceux qui ont circulé
-     taux_annulation    % de trains annulés parmi les trains prévus
-     taux_sans_probleme % de trains à l'heure parmi les trains PRÉVUS (compte à la fois retards et annulations)
+     date                premier jour du mois (AAAA-MM-01)
+     annee               année (AAAA)
+     mois                numéro du mois (de 1 à 12)
+     nom_mois            nom du mois (Janvier à Décembre)
+     saison              Hiver, Printemps, Été ou Automne
+     type_train          "TER", "Intercités" ou "TGV"
+     perimetre           TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
+     region              TER : région actuelle (découpage 2016) ; vide sinon
+     gare_depart         Intercités/TGV ; vide pour le TER
+     gare_arrivee        Intercités/TGV ; vide pour le TER
+     service_tgv         TGV : "National" ou "International" ; vide sinon
+     trains_prevus       trains programmés
+     trains_circules     trains ayant réellement circulé
+     trains_annules      trains annulés
+     trains_a_l_heure    trains arrivés à l'heure (calcul = circulés - en retard)
+     trains_en_retard    trains arrivés en retard
+     taux_regularite     % de trains à l'heure parmi ceux qui ont circulé
+     taux_annulation     % de trains annulés parmi les trains prévus
+     taux_sans_probleme  % de trains à l'heure parmi les trains PRÉVUS (compte à la fois retards et annulations)
+     categorie_fiabilite Très mauvaise / Mauvaise / Moyenne / Bonne / Très bonne, selon taux_sans_probleme
+                         comparé aux autres mois du MÊME type de train (centiles 10, 35, 65, 90) :
+                         10 % des mois les pires / 25 % / 30 % / 25 % / 10 % des mois les meilleurs
 
 2. tgv_causes_retards.csv
    Répartition (en %) des causes de retard des TGV, par mois et par liaison.
@@ -83,7 +86,7 @@ COLONNES_SORTIE = [
     "date", "annee", "mois", "nom_mois", "saison",
     "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service_tgv",
     "trains_prevus", "trains_circules", "trains_annules", "trains_a_l_heure", "trains_en_retard",
-    "taux_regularite", "taux_annulation", "taux_sans_probleme",
+    "taux_regularite", "taux_annulation", "taux_sans_probleme", "categorie_fiabilite",
 ]
 
 # --- Régions TER : ancien découpage (avant 2016) → région actuelle -----------
@@ -149,6 +152,11 @@ SAISONS = {
     9: "Automne", 10: "Automne", 11: "Automne",
 }
 
+# --- Catégories de fiabilité (basées sur taux_sans_probleme) -----------------
+# Seuils = centiles calculés SÉPARÉMENT pour chaque type de train,
+# car TER, Intercités et TGV ne sont pas comparables entre eux.
+CENTILES_FIABILITE = [0.10, 0.35, 0.65, 0.90]
+CATEGORIES_FIABILITE = ["Très mauvaise", "Mauvaise", "Moyenne", "Bonne", "Très bonne"]
 
 # =============================================================================
 # LOGS (même format que scripts/utils.sh)
@@ -349,6 +357,23 @@ def ajouter_variables_temps(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def ajouter_categorie_fiabilite(df: pd.DataFrame) -> pd.DataFrame:
+    """Classe chaque mois de Très mauvaise à Très bonne selon taux_sans_probleme.
+
+    Les seuils sont calculés séparément pour chaque type de train
+    (centiles de CENTILES_FIABILITE), puis écrits dans les logs.
+    """
+    categories = pd.Series(index=df.index, dtype="object")
+    for type_train, groupe in df.groupby("type_train"):
+        seuils = groupe["taux_sans_probleme"].quantile(CENTILES_FIABILITE).round(2).tolist()
+        bornes = [float("-inf"), *seuils, float("inf")]
+        categories[groupe.index] = pd.cut(
+            groupe["taux_sans_probleme"], bins=bornes, labels=CATEGORIES_FIABILITE, right=False
+        ).astype("object")
+        log_info(f"{type_train} : seuils de fiabilité = {' / '.join(f'{s} %' for s in seuils)}")
+    return df.assign(categorie_fiabilite=categories)
+
+
 def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
     """Table des causes de retard TGV (en % des trains en retard)."""
     df = pd.DataFrame({
@@ -426,6 +451,7 @@ def main() -> None:
 
     regularite = calculer_indicateurs(pd.concat(morceaux, ignore_index=True))
     regularite = ajouter_variables_temps(regularite)
+    regularite = ajouter_categorie_fiabilite(regularite)
     regularite = regularite.sort_values(["type_train", "perimetre", "service_tgv", "date"])
     verifier(regularite)
 
