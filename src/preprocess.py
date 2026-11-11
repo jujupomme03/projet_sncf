@@ -14,7 +14,7 @@ les met tous au même format, puis écrit dans data/processed/ :
      region            TER : région actuelle (découpage 2016) ; vide sinon
      gare_depart       Intercités/TGV ; vide pour le TER
      gare_arrivee      Intercités/TGV ; vide pour le TER
-     service           TGV : "National" ou "International" ; vide sinon
+     service_tgv           TGV : "National" ou "International" ; vide sinon
      trains_prevus     trains programmés
      trains_circules   trains ayant réellement circulé
      trains_annules    trains annulés
@@ -68,7 +68,7 @@ FICHIERS_BRUTS = {
 }
 
 # --- Format commun de sortie -------------------------------------------------
-CLES = ["date", "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service"]
+CLES = ["date", "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service_tgv"]
 COMPTAGES = ["trains_prevus", "trains_circules", "trains_annules", "trains_en_retard"]
 INDICATEURS = ["taux_regularite", "taux_annulation"]
 
@@ -194,7 +194,7 @@ def format_ter(brut: pd.DataFrame) -> pd.DataFrame:
         "region": brut["region"].map(REGIONS_2016),
         "gare_depart": None,
         "gare_arrivee": None,
-        "service": None,
+        "service_tgv": None,
         "trains_prevus": brut["nombre_de_trains_programmes"],
         "trains_circules": brut["nombre_de_trains_ayant_circule"],
         "trains_annules": brut["nombre_de_trains_annules"],
@@ -216,7 +216,7 @@ def format_intercites(brut: pd.DataFrame) -> pd.DataFrame:
         "region": None,
         "gare_depart": brut["depart"],
         "gare_arrivee": brut["arrivee"],
-        "service": None,
+        "service_tgv": None,
         "trains_prevus": brut["nombre_de_trains_programmes"],
         "trains_circules": brut["nombre_de_trains_ayant_circule"],
         "trains_annules": brut["nombre_de_trains_annules"],
@@ -237,7 +237,7 @@ def format_tgv(brut: pd.DataFrame) -> pd.DataFrame:
         "region": None,
         "gare_depart": brut["gare_depart"],
         "gare_arrivee": brut["gare_arrivee"],
-        "service": brut["service"],
+        "service_tgv": brut["service"],
         "trains_prevus": brut["nb_train_prevu"],
         "trains_circules": brut["nb_train_prevu"] - brut["nb_annulation"],
         "trains_annules": brut["nb_annulation"],
@@ -313,7 +313,7 @@ def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
     """Table des causes de retard TGV (en % des trains en retard)."""
     df = pd.DataFrame({
         "date": pd.to_datetime(brut["date"], format="%Y-%m", errors="coerce"),
-        "service": brut["service"],
+        "service_tgv": brut["service"],
         "gare_depart": brut["gare_depart"],
         "gare_arrivee": brut["gare_arrivee"],
         "trains_en_retard": brut["nb_train_retard_arrivee"],
@@ -322,7 +322,7 @@ def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
     sans_cause = df[list(CAUSES_TGV.values())].sum(axis=1) == 0
     a_retirer = df["date"].isna() | (df["trains_en_retard"] <= 0) | sans_cause
     df = retirer(df, a_retirer, "aucun retard ou causes non renseignées", "TGV causes")
-    return df.sort_values(["gare_depart", "gare_arrivee", "service", "date"])
+    return df.sort_values(["gare_depart", "gare_arrivee", "service_tgv", "date"])
 
 
 # =============================================================================
@@ -385,7 +385,7 @@ def main() -> None:
         morceaux.append(propre)
 
     regularite = calculer_indicateurs(pd.concat(morceaux, ignore_index=True))
-    regularite = regularite.sort_values(["type_train", "perimetre", "service", "date"])
+    regularite = regularite.sort_values(["type_train", "perimetre", "service_tgv", "date"])
     verifier(regularite)
 
     sauvegarder(regularite[CLES + COMPTAGES + INDICATEURS], "regularite_mensuelle.csv")
