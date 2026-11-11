@@ -22,6 +22,7 @@ les met tous au même format, puis écrit dans data/processed/ :
      trains_prevus     trains programmés
      trains_circules   trains ayant réellement circulé
      trains_annules    trains annulés
+    trains_a_l_heure   trains arrivés à l'heure (calcul = circulés - en retard)
      trains_en_retard  trains arrivés en retard
      taux_regularite   % de trains à l'heure parmi ceux qui ont circulé
      taux_annulation   % de trains annulés parmi les trains prévus
@@ -80,7 +81,7 @@ INDICATEURS = ["taux_regularite", "taux_annulation"]
 COLONNES_SORTIE = [
     "date", "annee", "mois", "nom_mois", "saison",
     "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service_tgv",
-    "trains_prevus", "trains_circules", "trains_annules", "trains_en_retard",
+    "trains_prevus", "trains_circules", "trains_annules", "trains_a_l_heure", "trains_en_retard",
     "taux_regularite", "taux_annulation",
 ]
 
@@ -322,14 +323,15 @@ def nettoyer(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
 # =============================================================================
 
 def calculer_indicateurs(df: pd.DataFrame) -> pd.DataFrame:
-    """Calcule les taux de la même façon pour les 3 types de train.
+    """Calcule le nombre de trains à l'heure et les taux, de la même façon pour les 3 types de train.
 
     taux_regularite : vide si aucun train n'a circulé (division par zéro).
     """
     circules = df["trains_circules"]
-    regularite = (circules - df["trains_en_retard"]) / circules * 100
+    a_l_heure = circules - df["trains_en_retard"]
     return df.assign(
-        taux_regularite=regularite.where(circules > 0).round(2),
+        trains_a_l_heure=a_l_heure,
+        taux_regularite=(a_l_heure / circules * 100).where(circules > 0).round(2),
         taux_annulation=(df["trains_annules"] / df["trains_prevus"] * 100).round(2),
     )
 
