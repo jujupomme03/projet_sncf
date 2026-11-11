@@ -8,24 +8,25 @@ les met tous au même format, puis écrit dans data/processed/ :
 1. regularite_mensuelle.csv
    Une ligne = un mois x un périmètre (région ou liaison) x un type de train.
 
-     date              premier jour du mois (AAAA-MM-01)
-     annee             année (AAAA)
-     mois              numéro du mois (MM)
-     nom_mois          nom du mois (Janvier à Décembre)
-     saison            Hiver, Printemps, Été ou Automne
-     type_train        "TER", "Intercités" ou "TGV"
-     perimetre         TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
-     region            TER : région actuelle (découpage 2016) ; vide sinon
-     gare_depart       Intercités/TGV ; vide pour le TER
-     gare_arrivee      Intercités/TGV ; vide pour le TER
-     service_tgv       TGV : "National" ou "International" ; vide sinon
-     trains_prevus     trains programmés
-     trains_circules   trains ayant réellement circulé
-     trains_annules    trains annulés
-    trains_a_l_heure   trains arrivés à l'heure (calcul = circulés - en retard)
-     trains_en_retard  trains arrivés en retard
-     taux_regularite   % de trains à l'heure parmi ceux qui ont circulé
-     taux_annulation   % de trains annulés parmi les trains prévus
+     date               premier jour du mois (AAAA-MM-01)
+     annee              année (AAAA)
+     mois               numéro du mois (de 1 à 12)
+     nom_mois           nom du mois (Janvier à Décembre)
+     saison             Hiver, Printemps, Été ou Automne
+     type_train         "TER", "Intercités" ou "TGV"
+     perimetre          TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
+     region             TER : région actuelle (découpage 2016) ; vide sinon
+     gare_depart        Intercités/TGV ; vide pour le TER
+     gare_arrivee       Intercités/TGV ; vide pour le TER
+     service_tgv        TGV : "National" ou "International" ; vide sinon
+     trains_prevus      trains programmés
+     trains_circules    trains ayant réellement circulé
+     trains_annules     trains annulés
+     trains_a_l_heure   trains arrivés à l'heure (calcul = circulés - en retard)
+     trains_en_retard   trains arrivés en retard
+     taux_regularite    % de trains à l'heure parmi ceux qui ont circulé
+     taux_annulation    % de trains annulés parmi les trains prévus
+     taux_sans_probleme % de trains à l'heure parmi les trains PRÉVUS (compte à la fois retards et annulations)
 
 2. tgv_causes_retards.csv
    Répartition (en %) des causes de retard des TGV, par mois et par liaison.
@@ -75,14 +76,14 @@ FICHIERS_BRUTS = {
 # --- Format commun de sortie -------------------------------------------------
 CLES = ["date", "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service_tgv"]
 COMPTAGES = ["trains_prevus", "trains_circules", "trains_annules", "trains_en_retard"]
-INDICATEURS = ["taux_regularite", "taux_annulation"]
+INDICATEURS = ["taux_regularite", "taux_annulation", "taux_sans_probleme"]
 
 # Ordre des colonnes dans le CSV final
 COLONNES_SORTIE = [
     "date", "annee", "mois", "nom_mois", "saison",
     "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service_tgv",
     "trains_prevus", "trains_circules", "trains_annules", "trains_a_l_heure", "trains_en_retard",
-    "taux_regularite", "taux_annulation",
+    "taux_regularite", "taux_annulation", "taux_sans_probleme",
 ]
 
 # --- Régions TER : ancien découpage (avant 2016) → région actuelle -----------
@@ -333,6 +334,7 @@ def calculer_indicateurs(df: pd.DataFrame) -> pd.DataFrame:
         trains_a_l_heure=a_l_heure,
         taux_regularite=(a_l_heure / circules * 100).where(circules > 0).round(2),
         taux_annulation=(df["trains_annules"] / df["trains_prevus"] * 100).round(2),
+        taux_sans_probleme=(a_l_heure / df["trains_prevus"] * 100).round(2),
     )
 
 
