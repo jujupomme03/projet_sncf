@@ -9,12 +9,16 @@ les met tous au même format, puis écrit dans data/processed/ :
    Une ligne = un mois x un périmètre (région ou liaison) x un type de train.
 
      date              premier jour du mois (AAAA-MM-01)
+     annee             année (AAAA)
+     mois              numéro du mois (MM)
+     nom_mois          nom du mois (Janvier à Décembre)
+     saison            Hiver, Printemps, Été ou Automne
      type_train        "TER", "Intercités" ou "TGV"
      perimetre         TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
      region            TER : région actuelle (découpage 2016) ; vide sinon
      gare_depart       Intercités/TGV ; vide pour le TER
      gare_arrivee      Intercités/TGV ; vide pour le TER
-     service_tgv           TGV : "National" ou "International" ; vide sinon
+     service_tgv       TGV : "National" ou "International" ; vide sinon
      trains_prevus     trains programmés
      trains_circules   trains ayant réellement circulé
      trains_annules    trains annulés
@@ -72,6 +76,14 @@ CLES = ["date", "type_train", "perimetre", "region", "gare_depart", "gare_arrive
 COMPTAGES = ["trains_prevus", "trains_circules", "trains_annules", "trains_en_retard"]
 INDICATEURS = ["taux_regularite", "taux_annulation"]
 
+# Ordre des colonnes dans le CSV final
+COLONNES_SORTIE = [
+    "date", "annee", "mois", "nom_mois", "saison",
+    "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service_tgv",
+    "trains_prevus", "trains_circules", "trains_annules", "trains_en_retard",
+    "taux_regularite", "taux_annulation",
+]
+
 # --- Régions TER : ancien découpage (avant 2016) → région actuelle -----------
 # Les données TER utilisent les anciennes régions jusqu'en 2017-2020 selon les
 # cas, puis les nouvelles. Cette table permet de suivre une région dans le temps.
@@ -120,6 +132,19 @@ CAUSES_TGV = {
     "prct_cause_materiel_roulant": "cause_materiel_roulant",
     "prct_cause_gestion_gare": "cause_gestion_gare",
     "prct_cause_prise_en_charge_voyageurs": "cause_prise_en_charge_voyageurs",
+}
+
+# --- Mois : numéro → nom, et numéro → saison ---------------------------------
+NOMS_MOIS = {
+    1: "Janvier", 2: "Février", 3: "Mars", 4: "Avril", 5: "Mai", 6: "Juin",
+    7: "Juillet", 8: "Août", 9: "Septembre", 10: "Octobre", 11: "Novembre", 12: "Décembre",
+}
+# Découpage météorologique : 3 mois entiers par saison
+SAISONS = {
+    12: "Hiver", 1: "Hiver", 2: "Hiver",
+    3: "Printemps", 4: "Printemps", 5: "Printemps",
+    6: "Été", 7: "Été", 8: "Été",
+    9: "Automne", 10: "Automne", 11: "Automne",
 }
 
 
@@ -309,6 +334,17 @@ def calculer_indicateurs(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def ajouter_variables_temps(df: pd.DataFrame) -> pd.DataFrame:
+    """Ajoute l'année, le numéro du mois, le nom du mois et la saison à partir de la date."""
+    numero_mois = df["date"].dt.month
+    return df.assign(
+        annee=df["date"].dt.year,
+        mois=numero_mois,
+        nom_mois=numero_mois.map(NOMS_MOIS),
+        saison=numero_mois.map(SAISONS),
+    )
+
+
 def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
     """Table des causes de retard TGV (en % des trains en retard)."""
     df = pd.DataFrame({
@@ -385,10 +421,11 @@ def main() -> None:
         morceaux.append(propre)
 
     regularite = calculer_indicateurs(pd.concat(morceaux, ignore_index=True))
+    regularite = ajouter_variables_temps(regularite)
     regularite = regularite.sort_values(["type_train", "perimetre", "service_tgv", "date"])
     verifier(regularite)
 
-    sauvegarder(regularite[CLES + COMPTAGES + INDICATEURS], "regularite_mensuelle.csv")
+    sauvegarder(regularite[COLONNES_SORTIE], "regularite_mensuelle.csv")
     sauvegarder(preparer_causes_tgv(bruts["TGV"]), "tgv_causes_retards.csv")
 
     log_step("PRÉTRAITEMENT TERMINÉ AVEC SUCCÈS")
