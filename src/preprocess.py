@@ -123,11 +123,13 @@ REGIONS_2016 = {
     "Midi Pyrénées": "Occitanie",
     "Nord Pas de Calais": "Hauts-de-France",
     "Picardie": "Hauts-de-France",
+    # Lots TER ouverts à la concurrence, exploités depuis décembre 2024 par des
+    # filiales SNCF et publiés à part : ce ne sont pas de nouvelles régions,
+    # leurs trains ont été retirés du total de la région, on les y rattache donc.
+    "Etoile Amiens": "Hauts-de-France",
+    "Loire Océan": "Pays de la Loire",
+    "Sud Azur": "Provence-Alpes-Côte d'Azur",
 }
-# Volontairement ABSENTS : "Sud Azur", "Loire Océan", "Etoile Amiens".
-# Ces périmètres apparaissent en 2025 et on ne sait pas s'ils sont déjà
-# comptés dans leur région : on ne leur attribue pas de région pour éviter
-# de compter deux fois les mêmes trains. Ils restent visibles via "perimetre".
 
 # --- Causes de retard TGV : nom brut → nom lisible ---------------------------
 CAUSES_TGV = {
