@@ -32,3 +32,21 @@ log_info()  { _log "INFO " "$@"; }                            # information norm
 log_warn()  { _log "WARN " "$@"; }                            # attention, mais on continue
 log_error() { _log "ERROR" "$@"; }                            # erreur
 log_step()  { _log "STEP " "========== $* =========="; }      # début / fin d'une étape
+
+# Trouve un Python fonctionnel, celui du venv en priorité.
+# Résultat stocké dans la variable PYTHON_BIN.
+# Nécessite PROJECT_ROOT (défini par le script qui charge ce fichier).
+find_python() {
+  local candidate
+  for candidate in "${PROJECT_ROOT}/.venv/Scripts/python" \
+                   "${PROJECT_ROOT}/.venv/bin/python" \
+                   python3 \
+                   python; do
+    if "$candidate" -c "import sys" >/dev/null 2>&1; then
+      PYTHON_BIN="$candidate"
+      return 0
+    fi
+  done
+  log_error "Aucun Python fonctionnel trouvé (venv, python3 ou python)."
+  exit 1
+}

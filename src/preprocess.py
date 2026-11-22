@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""
+preprocess.py — ÉTAPE 2 du pipeline : prétraitement des données SNCF
+
+Lit les 3 fichiers bruts de data/raw/ (TER, Intercités, TGV), les nettoie,
+les met tous au même format, puis écrit dans data/processed/ :
+
+1. regularite_mensuelle.csv
+   Une ligne = un mois x un périmètre (région ou liaison) x un type de train.
+
+     date              premier jour du mois (AAAA-MM-01)
+     type_train        "TER", "Intercités" ou "TGV"
+     perimetre         TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
+     region            TER : région actuelle (découpage 2016) ; vide sinon
+     gare_depart       Intercités/TGV ; vide pour le TER
+     gare_arrivee      Intercités/TGV ; vide pour le TER
+     service           TGV : "National" ou "International" ; vide sinon
+     trains_prevus     trains programmés
+     trains_circules   trains ayant réellement circulé
+     trains_annules    trains annulés
+     trains_en_retard  trains arrivés en retard
+     taux_regularite   % de trains à l'heure parmi ceux qui ont circulé
+     taux_annulation   % de trains annulés parmi les trains prévus
+
+2. tgv_causes_retards.csv
+   Répartition (en %) des causes de retard des TGV, par mois et par liaison.
+
+Les fichiers bruts sont seulement LUS, jamais modifiés.
+
+Usage : python src/preprocess.py   (normalement appelé par run.sh)
+"""
+
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+# =============================================================================
+# CONFIGURATION
+# =============================================================================
+
+# --- Localisation du projet (aucun chemin en dur) ----------------------------
+# Les dossiers viennent de config/config.env, transmis par run.sh via des
+# variables d'environnement. Valeurs par défaut si le script est lancé seul.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+RAW_DIR_REL = os.environ.get("RAW_DIR", "data/raw")
+PROCESSED_DIR_REL = os.environ.get("PROCESSED_DIR", "data/processed")
+LOG_DIR_REL = os.environ.get("LOG_DIR", "logs")
+RAW_DIR = PROJECT_ROOT / RAW_DIR_REL
+PROCESSED_DIR = PROJECT_ROOT / PROCESSED_DIR_REL
+
+# Lancé par run.sh : on écrit dans le fichier de log commun (LOG_FILE).
+# Lancé seul : on crée notre propre fichier, comme collect.sh.
+LOG_FILE = Path(
+    os.environ.get("LOG_FILE")
+    or PROJECT_ROOT / LOG_DIR_REL / f"preprocess_{datetime.now():%Y%m%d_%H%M%S}.log"
+)
+LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+LOG_TAG = "preprocess"
+
+# --- Fichiers bruts à traiter (un par type de train) -------------------------
+# Les noms correspondent aux identifiants listés dans DATASETS (config.env).
+FICHIERS_BRUTS = {
+    "TER": "regularite-mensuelle-ter.json",
+    "Intercités": "regularite-mensuelle-intercites.json",
+    "TGV": "regularite-mensuelle-tgv-aqst.json",
+}
+
+# --- Format commun de sortie -------------------------------------------------
+CLES = ["date", "type_train", "perimetre", "region", "gare_depart", "gare_arrivee", "service"]
+COMPTAGES = ["trains_prevus", "trains_circules", "trains_annules", "trains_en_retard"]
+INDICATEURS = ["taux_regularite", "taux_annulation"]
+
+# --- Régions TER : ancien découpage (avant 2016) → région actuelle -----------
+# Les données TER utilisent les anciennes régions jusqu'en 2017-2020 selon les
+# cas, puis les nouvelles. Cette table permet de suivre une région dans le temps.
+REGIONS_2016 = {
+    # Régions inchangées ou déjà au nouveau découpage (orthographe officielle)
+    "Bretagne": "Bretagne",
+    "Pays-de-la-Loire": "Pays de la Loire",
+    "Provence Alpes Côte d'Azur": "Provence-Alpes-Côte d'Azur",
+    "Auvergne-Rhône-Alpes": "Auvergne-Rhône-Alpes",
+    "Bourgogne-Franche-Comté": "Bourgogne-Franche-Comté",
+    "Centre Val-de-Loire": "Centre-Val de Loire",
+    "Grand Est": "Grand Est",
+    "Hauts-de-France": "Hauts-de-France",
+    "Normandie": "Normandie",
+    "Nouvelle Aquitaine": "Nouvelle-Aquitaine",
+    "Occitanie": "Occitanie",
+    # Anciennes régions
+    "Alsace": "Grand Est",
+    "Champagne Ardenne": "Grand Est",
+    "Lorraine": "Grand Est",
+    "Aquitaine": "Nouvelle-Aquitaine",
+    "Limousin": "Nouvelle-Aquitaine",
+    "Poitou Charentes": "Nouvelle-Aquitaine",
+    "Auvergne": "Auvergne-Rhône-Alpes",
+    "Rhône Alpes": "Auvergne-Rhône-Alpes",
+    "Basse Normandie": "Normandie",
+    "Haute Normandie": "Normandie",
+    "Bourgogne": "Bourgogne-Franche-Comté",
+    "Franche Comté": "Bourgogne-Franche-Comté",
+    "Centre": "Centre-Val de Loire",
+    "Languedoc Roussillon": "Occitanie",
+    "Midi Pyrénées": "Occitanie",
+    "Nord Pas de Calais": "Hauts-de-France",
+    "Picardie": "Hauts-de-France",
+}
+# Volontairement ABSENTS : "Sud Azur", "Loire Océan", "Etoile Amiens".
+# Ces périmètres apparaissent en 2025 et on ne sait pas s'ils sont déjà
+# comptés dans leur région : on ne leur attribue pas de région pour éviter
+# de compter deux fois les mêmes trains. Ils restent visibles via "perimetre".
+
+# --- Causes de retard TGV : nom brut → nom lisible ---------------------------
+CAUSES_TGV = {
+    "prct_cause_externe": "cause_externe",
+    "prct_cause_infra": "cause_infrastructure",
+    "prct_cause_gestion_trafic": "cause_gestion_trafic",
+    "prct_cause_materiel_roulant": "cause_materiel_roulant",
+    "prct_cause_gestion_gare": "cause_gestion_gare",
+    "prct_cause_prise_en_charge_voyageurs": "cause_prise_en_charge_voyageurs",
+}
+
+
+# =============================================================================
+# LOGS (même format que scripts/utils.sh)
+# =============================================================================
+
+def _log(niveau: str, message: str) -> None:
+    """Écrit une ligne horodatée dans le terminal ET dans le fichier de log."""
+    ligne = f"{datetime.now():%Y-%m-%d %H:%M:%S} [{niveau}] [{LOG_TAG}] {message}"
+    print(ligne, file=sys.stderr)
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(ligne + "\n")
+
+
+def log_info(message: str) -> None:
+    _log("INFO ", message)
+
+
+def log_warn(message: str) -> None:
+    _log("WARN ", message)
+
+
+def log_error(message: str) -> None:
+    _log("ERROR", message)
+
+
+def log_step(message: str) -> None:
+    _log("STEP ", f"========== {message} ==========")
+
+
+# pandas est importé APRÈS les fonctions de log : s'il manque, on peut
+# afficher un message clair au lieu d'une erreur Python illisible.
+try:
+    import pandas as pd
+except ImportError:
+    log_error("pandas est introuvable. Activez le venv puis : pip install -r requirements.txt")
+    sys.exit(1)
+
+
+class ErreurPretraitement(Exception):
+    """Erreur attendue (fichier absent, contrôle en échec...) : arrêt propre."""
+
+
+# =============================================================================
+# 1. CHARGEMENT
+# =============================================================================
+
+def charger(type_train: str) -> pd.DataFrame:
+    """Lit le fichier JSON brut d'un type de train et le renvoie en DataFrame."""
+    chemin = RAW_DIR / FICHIERS_BRUTS[type_train]
+    if not chemin.is_file():
+        raise ErreurPretraitement(
+            f"{RAW_DIR_REL}/{chemin.name} introuvable : lancez d'abord la collecte (bash run.sh)."
+        )
+    with open(chemin, encoding="utf-8") as f:
+        brut = pd.DataFrame(json.load(f))
+    log_info(f"{type_train} : {len(brut)} lignes lues dans {RAW_DIR_REL}/{chemin.name}")
+    return brut
+
+
+# =============================================================================
+# 2. MISE AU FORMAT COMMUN (une fonction par jeu de données)
+# =============================================================================
+
+def format_ter(brut: pd.DataFrame) -> pd.DataFrame:
+    """TER : une ligne par région et par mois."""
+    df = pd.DataFrame({
+        "date": brut["date"],
+        "type_train": "TER",
+        "perimetre": brut["region"],
+        "region": brut["region"].map(REGIONS_2016),
+        "gare_depart": None,
+        "gare_arrivee": None,
+        "service": None,
+        "trains_prevus": brut["nombre_de_trains_programmes"],
+        "trains_circules": brut["nombre_de_trains_ayant_circule"],
+        "trains_annules": brut["nombre_de_trains_annules"],
+        "trains_en_retard": brut["nombre_de_trains_en_retard_a_l_arrivee"],
+    })
+    # Signale les noms de région absents de la table REGIONS_2016
+    sans_region = sorted(df.loc[df["region"].isna(), "perimetre"].dropna().unique())
+    if sans_region:
+        log_warn(f"TER : périmètres sans région attribuée : {', '.join(sans_region)}")
+    return df
+
+
+def format_intercites(brut: pd.DataFrame) -> pd.DataFrame:
+    """Intercités : une ligne par liaison (gare de départ → gare d'arrivée) et par mois."""
+    return pd.DataFrame({
+        "date": brut["date"],
+        "type_train": "Intercités",
+        "perimetre": brut["depart"] + " → " + brut["arrivee"],
+        "region": None,
+        "gare_depart": brut["depart"],
+        "gare_arrivee": brut["arrivee"],
+        "service": None,
+        "trains_prevus": brut["nombre_de_trains_programmes"],
+        "trains_circules": brut["nombre_de_trains_ayant_circule"],
+        "trains_annules": brut["nombre_de_trains_annules"],
+        "trains_en_retard": brut["nombre_de_trains_en_retard_a_l_arrivee"],
+    })
+
+
+def format_tgv(brut: pd.DataFrame) -> pd.DataFrame:
+    """TGV : une ligne par liaison, par service (National/International) et par mois.
+
+    Le jeu TGV ne donne pas le nombre de trains ayant circulé : on le calcule
+    (trains prévus - trains annulés).
+    """
+    return pd.DataFrame({
+        "date": brut["date"],
+        "type_train": "TGV",
+        "perimetre": brut["gare_depart"] + " → " + brut["gare_arrivee"],
+        "region": None,
+        "gare_depart": brut["gare_depart"],
+        "gare_arrivee": brut["gare_arrivee"],
+        "service": brut["service"],
+        "trains_prevus": brut["nb_train_prevu"],
+        "trains_circules": brut["nb_train_prevu"] - brut["nb_annulation"],
+        "trains_annules": brut["nb_annulation"],
+        "trains_en_retard": brut["nb_train_retard_arrivee"],
+    })
+
+
+# =============================================================================
+# 3. NETTOYAGE
+# =============================================================================
+
+def retirer(df: pd.DataFrame, a_retirer: pd.Series, raison: str, type_train: str) -> pd.DataFrame:
+    """Retire les lignes où a_retirer vaut True, en le signalant dans les logs."""
+    nb = int(a_retirer.sum())
+    if nb > 0:
+        log_warn(f"{type_train} : {nb} ligne(s) retirée(s) : {raison}")
+    return df[~a_retirer]
+
+
+def nettoyer(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
+    """Applique les mêmes règles de nettoyage aux 3 jeux, une fois au format commun."""
+    # Dates "AAAA-MM" → vraie date (1er du mois). Une date illisible devient vide.
+    df = df.assign(date=pd.to_datetime(df["date"], format="%Y-%m", errors="coerce"))
+    df = retirer(df, df["date"].isna(), "date illisible", type_train)
+
+    # Comptages manquants (ex. TER Lorraine 2013-2015)
+    df = retirer(df, df[COMPTAGES].isna().any(axis=1), "comptages manquants", type_train)
+
+    # Mois sans aucun train prévu (ligne fermée, confinement 2020...) : rien à mesurer
+    df = retirer(df, df["trains_prevus"] == 0, "aucun train prévu ce mois-là", type_train)
+
+    # Comptages négatifs
+    df = retirer(df, (df[COMPTAGES] < 0).any(axis=1), "comptage négatif", type_train)
+
+    # Comptages impossibles
+    incoherent = (
+        (df["trains_circules"] > df["trains_prevus"])
+        | (df["trains_annules"] > df["trains_prevus"])
+        | (df["trains_en_retard"] > df["trains_circules"])
+    )
+    df = retirer(df, incoherent, "comptages incohérents (ex. plus de retards que de trains)", type_train)
+
+    # Doublons : plusieurs lignes pour le même mois et le même périmètre
+    # (ex. Intercités Paris → Toulouse : 2 lignes par mois depuis 2022).
+    # On les additionne pour obtenir le total de la liaison.
+    avant = len(df)
+    df = df.groupby(CLES, dropna=False, as_index=False)[COMPTAGES].sum()
+    if len(df) < avant:
+        log_info(f"{type_train} : {avant - len(df)} ligne(s) en double additionnée(s)")
+
+    df[COMPTAGES] = df[COMPTAGES].astype("int64")
+    return df
+
+
+# =============================================================================
+# 4. INDICATEURS
+# =============================================================================
+
+def calculer_indicateurs(df: pd.DataFrame) -> pd.DataFrame:
+    """Calcule les taux de la même façon pour les 3 types de train.
+
+    taux_regularite : vide si aucun train n'a circulé (division par zéro).
+    """
+    circules = df["trains_circules"]
+    regularite = (circules - df["trains_en_retard"]) / circules * 100
+    return df.assign(
+        taux_regularite=regularite.where(circules > 0).round(2),
+        taux_annulation=(df["trains_annules"] / df["trains_prevus"] * 100).round(2),
+    )
+
+
+def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
+    """Table des causes de retard TGV (en % des trains en retard)."""
+    df = pd.DataFrame({
+        "date": pd.to_datetime(brut["date"], format="%Y-%m", errors="coerce"),
+        "service": brut["service"],
+        "gare_depart": brut["gare_depart"],
+        "gare_arrivee": brut["gare_arrivee"],
+        "trains_en_retard": brut["nb_train_retard_arrivee"],
+        **{nouveau: brut[ancien] for ancien, nouveau in CAUSES_TGV.items()},
+    })
+    sans_cause = df[list(CAUSES_TGV.values())].sum(axis=1) == 0
+    a_retirer = df["date"].isna() | (df["trains_en_retard"] <= 0) | sans_cause
+    df = retirer(df, a_retirer, "aucun retard ou causes non renseignées", "TGV causes")
+    return df.sort_values(["gare_depart", "gare_arrivee", "service", "date"])
+
+
+# =============================================================================
+# 5. CONTRÔLES FINAUX ET SAUVEGARDE
+# =============================================================================
+
+def verifier(df: pd.DataFrame) -> None:
+    """Contrôles du résultat avant écriture. Lève une erreur si un contrôle échoue."""
+    erreurs = []
+    if df.empty:
+        erreurs.append("aucune ligne en sortie")
+    if df.duplicated(CLES).any():
+        erreurs.append(f"{int(df.duplicated(CLES).sum())} doublon(s) restant(s)")
+    for colonne in INDICATEURS:
+        hors_bornes = ~df[colonne].dropna().between(0, 100)
+        if hors_bornes.any():
+            erreurs.append(f"{colonne} hors de [0, 100] sur {int(hors_bornes.sum())} ligne(s)")
+    types_absents = set(FICHIERS_BRUTS) - set(df["type_train"])
+    if types_absents:
+        erreurs.append(f"type(s) de train absent(s) : {', '.join(sorted(types_absents))}")
+    if erreurs:
+        raise ErreurPretraitement("contrôles finaux en échec : " + " ; ".join(erreurs))
+    log_info("Contrôles finaux OK (pas de doublon, taux entre 0 et 100, 3 types de train)")
+
+
+def sauvegarder(df: pd.DataFrame, nom_fichier: str) -> None:
+    """Écrit un CSV dans data/processed/.
+
+    On écrit d'abord un fichier temporaire, puis on le renomme : en cas
+    d'échec, l'ancienne version valide n'est jamais écrasée (comme collect.sh).
+    """
+    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    final = PROCESSED_DIR / nom_fichier
+    temporaire = PROCESSED_DIR / f".{nom_fichier}.tmp"
+    try:
+        df.to_csv(temporaire, index=False, date_format="%Y-%m-%d", encoding="utf-8")
+        temporaire.replace(final)
+    finally:
+        temporaire.unlink(missing_ok=True)   # ne fait rien si le renommage a réussi
+    log_info(f"  OK : {len(df)} lignes → {PROCESSED_DIR_REL}/{nom_fichier}")
+
+
+# =============================================================================
+# PROGRAMME PRINCIPAL
+# =============================================================================
+
+def main() -> None:
+    log_step("ÉTAPE 2 : PRÉTRAITEMENT")
+
+    bruts = {type_train: charger(type_train) for type_train in FICHIERS_BRUTS}
+
+    mise_au_format = {"TER": format_ter, "Intercités": format_intercites, "TGV": format_tgv}
+    morceaux = []
+    for type_train, fonction in mise_au_format.items():
+        propre = nettoyer(fonction(bruts[type_train]), type_train)
+        log_info(
+            f"{type_train} : {len(propre)} lignes propres, "
+            f"de {propre['date'].min():%Y-%m} à {propre['date'].max():%Y-%m}"
+        )
+        morceaux.append(propre)
+
+    regularite = calculer_indicateurs(pd.concat(morceaux, ignore_index=True))
+    regularite = regularite.sort_values(["type_train", "perimetre", "service", "date"])
+    verifier(regularite)
+
+    sauvegarder(regularite[CLES + COMPTAGES + INDICATEURS], "regularite_mensuelle.csv")
+    sauvegarder(preparer_causes_tgv(bruts["TGV"]), "tgv_causes_retards.csv")
+
+    log_step("PRÉTRAITEMENT TERMINÉ AVEC SUCCÈS")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ErreurPretraitement as erreur:
+        log_error(f"Prétraitement interrompu : {erreur}")
+        sys.exit(1)
+    except Exception as erreur:
+        # Erreur imprévue (bug) : on la note dans le log puis on affiche le détail Python
+        log_error(f"Erreur inattendue : {type(erreur).__name__} : {erreur}")
+        raise

@@ -49,24 +49,7 @@ prepare_dirs() {
   fi
 }
 
-# Trouve un Python fonctionnel, celui du venv en priorité.
-# Résultat stocké dans la variable PYTHON_BIN.
-find_python() {
-  local candidate
-  for candidate in "${PROJECT_ROOT}/.venv/Scripts/python" \
-                   "${PROJECT_ROOT}/.venv/bin/python" \
-                   python3 \
-                   python; do
-    if "$candidate" -c "import sys" >/dev/null 2>&1; then
-      PYTHON_BIN="$candidate"
-      return 0
-    fi
-  done
-  log_error "Aucun Python fonctionnel trouvé (venv, python3 ou python)."
-  exit 1
-}
-
-# Vérifie que curl et Python sont disponibles.
+# Vérifie que curl et Python sont disponibles (find_python vient de utils.sh).
 check_dependencies() {
   if ! command -v curl >/dev/null 2>&1; then
     log_error "curl est introuvable. Installez-le puis relancez le pipeline."
