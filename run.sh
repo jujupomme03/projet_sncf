@@ -6,7 +6,7 @@
 # Enchaîne les étapes du pipeline :
 #   1. Collecte des données brutes  (Bash + curl)   → scripts/collect.sh
 #   2. Prétraitement                (Python/pandas) → src/preprocess.py
-#   3. Indicateurs + dashboard      (Streamlit)     → à venir
+#   3. Indicateurs + dashboard      (Streamlit)     → app/app.py
 #
 # Usage : bash run.sh   ou   ./run.sh
 # =============================================================================
@@ -59,10 +59,24 @@ main() {
     exit 1
   fi
 
-  # --- Étape 3 : indicateurs + dashboard Streamlit — à venir ---
-
-  log_step "PIPELINE TERMINÉ EN $(( $(date +%s) - start_time )) SECONDES"
+  log_step "DONNÉES PRÊTES EN $(( $(date +%s) - start_time )) SECONDES"
   log_info "Journal complet : ${LOG_FILE#"$PROJECT_ROOT"/}"
+
+  # --- Étape 3 : dashboard Streamlit (Python) ---
+  if ! "$PYTHON_BIN" -c "import streamlit" >/dev/null 2>&1; then
+    log_error "Streamlit introuvable. Activez le venv puis : pip install -r requirements.txt"
+    exit 1
+  fi
+  log_step "ÉTAPE 3 : DASHBOARD"
+  log_info "Ouvrez http://localhost:8501 dans votre navigateur (Ctrl+C pour arrêter)."
+  # exec : Streamlit remplace ce script ; Ctrl+C l'arrête proprement.
+  # --server.headless : pas de question interactive au premier lancement.
+  # --server.address localhost : dashboard accessible depuis cet ordinateur
+  #   uniquement, pas depuis les autres appareils du réseau.
+  cd "$PROJECT_ROOT"
+  exec "$PYTHON_BIN" -m streamlit run "${PROJECT_ROOT}/app/app.py" \
+       --server.headless true --server.address localhost \
+       --browser.gatherUsageStats false
 }
 
 main "$@"
