@@ -34,6 +34,11 @@ les met tous au même format, puis écrit dans data/processed/ :
 2. tgv_causes_retards.csv
    Répartition (en %) des causes de retard des TGV, par mois et par liaison.
 
+3. etat_alimentation.csv
+   Une ligne par type de train : premier et dernier mois disponibles,
+   date de la dernière collecte, date de dernière mise à jour du jeu par la SNCF
+   (lue dans data/raw/metadata/). Sert aux alertes « données à jour » du dashboard.
+
 Les fichiers bruts sont seulement LUS, jamais modifiés.
 
 Usage : python src/preprocess.py   (normalement appelé par run.sh)
@@ -58,6 +63,8 @@ PROCESSED_DIR_REL = os.environ.get("PROCESSED_DIR", "data/processed")
 LOG_DIR_REL = os.environ.get("LOG_DIR", "logs")
 RAW_DIR = PROJECT_ROOT / RAW_DIR_REL
 PROCESSED_DIR = PROJECT_ROOT / PROCESSED_DIR_REL
+METADATA_DIR_REL = os.environ.get("METADATA_DIR", "data/raw/metadata")
+METADATA_DIR = PROJECT_ROOT / METADATA_DIR_REL
 
 # Lancé par run.sh : on écrit dans le fichier de log commun (LOG_FILE).
 # Lancé seul : on crée notre propre fichier, comme collect.sh.
@@ -391,6 +398,46 @@ def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
     df = retirer(df, a_retirer, "aucun retard ou causes non renseignées", "TGV causes")
     return df.sort_values(["gare_depart", "gare_arrivee", "service_tgv", "date"])
 
+def lire_date_maj_sncf(fichier_brut: str) -> pd.Timestamp | None:
+    """Date de dernière modification du jeu par la SNCF (métadonnées de l'étape 1).
+
+    Renvoie None si les métadonnées sont absentes ou illisibles :
+    le dashboard affichera alors « inconnue », sans bloquer le pipeline.
+    """
+    chemin = METADATA_DIR / fichier_brut
+    try:
+        with open(chemin, encoding="utf-8") as f:
+            return pd.Timestamp(json.load(f)["metas"]["default"]["modified"])
+    except (OSError, ValueError, KeyError, TypeError):
+        log_warn(f"Métadonnées absentes ou illisibles : {METADATA_DIR_REL}/{fichier_brut}")
+        return None
+
+
+def preparer_etat_alimentation(regularite: pd.DataFrame) -> pd.DataFrame:
+    """Une ligne par type de train : période couverte, date de collecte, date de mise à jour SNCF.
+
+    Le décalage et le statut (à jour / en retard / interrompu) dépendent de la
+    date du jour : ils sont calculés par le dashboard, au moment de l'affichage.
+    """
+    lignes = []
+    for type_train, fichier in FICHIERS_BRUTS.items():
+        dates = regularite.loc[regularite["type_train"] == type_train, "date"]
+        date_maj = lire_date_maj_sncf(fichier)
+        collecte = datetime.fromtimestamp((RAW_DIR / fichier).stat().st_mtime)
+        lignes.append({
+            "type_train": type_train,
+            "dataset_id": Path(fichier).stem,
+            "premier_mois": dates.min(),
+            "dernier_mois": dates.max(),
+            "date_collecte": f"{collecte:%Y-%m-%d %H:%M}",
+            "date_maj_sncf": f"{date_maj:%Y-%m-%d}" if date_maj is not None else None,
+        })
+        date_txt = lignes[-1]["date_maj_sncf"]
+        log_info(
+            f"{type_train} : données jusqu'à {dates.max():%Y-%m}, mises à jour par la SNCF "
+            + (f"le {date_txt}" if date_txt else "à une date inconnue")
+        )
+    return pd.DataFrame(lignes)
 
 # =============================================================================
 # 5. CONTRÔLES FINAUX ET SAUVEGARDE
@@ -459,6 +506,7 @@ def main() -> None:
 
     sauvegarder(regularite[COLONNES_SORTIE], "regularite_mensuelle.csv")
     sauvegarder(preparer_causes_tgv(bruts["TGV"]), "tgv_causes_retards.csv")
+    sauvegarder(preparer_etat_alimentation(regularite), "etat_alimentation.csv")
 
     log_step("PRÉTRAITEMENT TERMINÉ AVEC SUCCÈS")
 
