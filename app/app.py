@@ -12,6 +12,8 @@ Déclare les pages et le menu de navigation. Organisation :
 
 import streamlit as st
 
+from composants import afficher_etat_sidebar
+
 st.set_page_config(page_title="Régularité des trains SNCF", page_icon="🚆", layout="wide")
 
 pages = {
@@ -28,4 +30,5 @@ pages = {
         st.Page("pages/glossaire.py", title="Glossaire et méthodologie", icon=":material/menu_book:"),
     ],
 }
+afficher_etat_sidebar()
 st.navigation(pages).run()

@@ -17,6 +17,7 @@ from donnees import (
     charger_regularite,
     disponibilite,
     donnees_type,
+    etat_alimentation,
     lisser_12_mois,
     par_dimension,
     total,
@@ -48,6 +49,8 @@ MOIS_FR = ["janv.", "févr.", "mars", "avr.", "mai", "juin",
 def mois_fr(date: pd.Timestamp) -> str:
     return f"{MOIS_FR[date.month - 1]} {date.year}"
 
+def date_fr(date: pd.Timestamp) -> str:
+    return f"{date.day} {MOIS_FR[date.month - 1]} {date.year}"
 
 def pct(valeur: float) -> str:
     return f"{valeur:.1f} %".replace(".", ",")
@@ -56,7 +59,37 @@ def pct(valeur: float) -> str:
 def entier(valeur: float) -> str:
     return f"{int(valeur):,}".replace(",", " ")
 
+# =============================================================================
+# ÉTAT DES DONNÉES (barre latérale, toutes les pages)
+# =============================================================================
 
+PASTILLES = {"À jour": "🟢", "En retard": "🟠", "Interrompu": "🔴"}
+
+
+def afficher_etat_sidebar() -> None:
+    """Une pastille par type de train : dernier mois publié et statut d'alimentation.
+
+    Tout est calculé à partir des données (etat_alimentation) : rien n'est écrit à la main.
+    """
+    etat = etat_alimentation()
+    with st.sidebar:
+        st.markdown("**État des données**")
+        if etat is None:
+            st.caption("État inconnu : relancez le pipeline (`bash run.sh`).")
+            return
+        for type_train, ligne in etat.iterrows():
+            maj = date_fr(ligne["date_maj_sncf"]) if pd.notna(ligne["date_maj_sncf"]) else "inconnue"
+            st.markdown(
+                f"{PASTILLES[ligne['statut']]} **{type_train}** · {mois_fr(ligne['dernier_mois'])}",
+                help=(
+                    f"Statut : {ligne['statut']}. Dernier mois publié : {mois_fr(ligne['dernier_mois'])}, "
+                    f"soit {ligne['decalage_mois']} mois de décalage avec aujourd'hui. "
+                    f"Jeu mis à jour par la SNCF le {maj}."
+                ),
+            )
+        collecte = pd.Timestamp(etat["date_collecte"].max())
+        st.caption(f"Dernière collecte : {date_fr(collecte)} à {collecte:%H:%M}")
+        
 # =============================================================================
 # FILTRES
 # =============================================================================
