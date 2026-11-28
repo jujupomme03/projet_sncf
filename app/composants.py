@@ -1,11 +1,13 @@
 """
-composants.py — Blocs communs aux pages TER, Intercités et TGV :
-filtres, indicateurs clés (KPI) et graphique d'évolution.
+composants.py — Blocs réutilisables du dashboard : style, en-tête, état des données,
+filtres, indicateurs clés (KPI) et graphiques.
 
-Chaque page appelle afficher_page("TER"), etc. : le code est écrit une
-seule fois et les 3 pages restent identiques dans leur structure.
+Les pages appellent ces fonctions : le code est écrit une seule fois et toutes les
+pages gardent la même apparence.
 """
 
+import html
+import time
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -20,16 +22,147 @@ from donnees import (
     donnees_type,
     etat_alimentation,
     lisser_12_mois,
+    mois_par_defaut,
     par_dimension,
     total,
 )
 
-# --- Couleurs -----------------------------------------------------------------
+# =============================================================================
+# COULEURS ET FEUILLE DE STYLE
+# =============================================================================
+
 # --- Palette SNCF (approchée à partir du dégradé du logo) ---------------------
 SNCF_VIOLET = "#82276F"
 SNCF_MAGENTA = "#A8197D"
 SNCF_ROUGE = "#E2231A"
 
+# --- Feuille de style : typographie et habillage SNCF -------------------------
+# Montserrat (Google Fonts) pour les titres. Sans connexion internet, le
+# navigateur utilise simplement la police par défaut : rien ne casse.
+# Les accolades CSS sont doublées ({{ }}) car la chaîne est une f-string.
+STYLE = f"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700;800&display=block');
+
+/* En-tête et bandeau de titre */
+.rf-en-tete {{
+  display: inline-block; font-family: 'Montserrat', sans-serif;
+  font-size: 2.3rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15;
+  margin-bottom: 0.8rem;
+  background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}}
+.rf-bandeau {{
+  background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
+  color: white; padding: 1rem 1.3rem; border-radius: 0.7rem; margin-bottom: 1rem;
+}}
+.rf-titre {{ font-family: 'Montserrat', sans-serif; font-size: 1.9rem; font-weight: 700; line-height: 1.2; }}
+
+/* Libellés des filtres : petites majuscules espacées, en violet */
+.rf-label, [data-testid="stWidgetLabel"] p {{
+  font-family: 'Montserrat', sans-serif; font-size: 0.78rem !important; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.06em; color: {SNCF_VIOLET}; margin-bottom: 0.25rem;
+}}
+
+/* Sélecteur de vue (Grandes lignes | TER) : grandes zones sans cadre, trait entre les deux */
+[class*="st-key-vue-"] button,
+[class*="st-key-vue-"] button:hover,
+[class*="st-key-vue-"] button:focus,
+[class*="st-key-vue-"] button:active {{
+  border: none !important; box-shadow: none !important; border-radius: 0 !important;
+  background: transparent !important; min-height: 3.2rem;;
+}}
+[class*="st-key-vue-"] button p {{
+  font-family: 'Montserrat', sans-serif; font-size: 1.45rem !important; font-weight: 800;
+  letter-spacing: -0.01em; color: #C4B3C0;
+  white-space: nowrap; overflow: visible; text-overflow: clip;
+}}
+[class*="st-key-vue-"] button div {{ overflow: visible !important; }}
+[class*="st-key-vue-"] button:hover p {{ color: {SNCF_VIOLET}; }}
+[class*="st-key-vue-"] button[kind="primary"] p,
+[class*="st-key-vue-"] [data-testid="stBaseButton-primary"] p {{
+  color: #1F1F1F;
+}}
+/* Texte de gauche collé à droite, texte de droite collé à gauche : trait centré entre les deux */
+[class*="st-key-vue-"] [data-testid="stColumn"]:first-child button,
+[class*="st-key-vue-"] [data-testid="column"]:first-child button {{
+  justify-content: flex-end !important; padding-right: 2rem !important;
+}}
+[class*="st-key-vue-"] [data-testid="stColumn"]:last-child button,
+[class*="st-key-vue-"] [data-testid="column"]:last-child button {{
+  justify-content: flex-start !important; padding-left: 2rem !important;
+}}
+[class*="st-key-vue-"] [data-testid="stColumn"] + [data-testid="stColumn"],
+[class*="st-key-vue-"] [data-testid="column"] + [data-testid="column"] {{
+  border-left: 2px solid #E3D6E0;
+}}
+
+/* Cases à cocher : texte normal (annule le style des libellés de filtres) */
+[data-testid="stCheckbox"] [data-testid="stWidgetLabel"] p,
+[data-testid="stCheckbox"] label p {{
+  font-family: inherit; font-size: 0.9rem !important; font-weight: 400;
+  text-transform: none; letter-spacing: normal; color: #1F1F1F;
+}}
+
+/* Listes à cocher : même largeur, hauteur et position que les listes déroulantes */
+[class*="st-key-coches-"] {{ margin-top: 0.4rem; }}
+[class*="st-key-coches-"] > div,
+[class*="st-key-coches-"] [data-testid="stPopover"],
+[class*="st-key-coches-"] [data-testid="stPopover"] > div {{
+  width: 100% !important;
+}}
+[class*="st-key-coches-"] button {{
+  width: 100% !important; min-height: 2.5rem; justify-content: space-between;
+  background: #F6F1F5; border: none; font-weight: 400; font-size: 1rem;
+  padding-left: 0.75rem; padding-right: 0.75rem;
+}}
+
+/* Encadrés aux couleurs SNCF */
+.rf-construction, .rf-info {{
+  border-left: 4px solid {SNCF_MAGENTA}; background: #F6F1F5; color: {SNCF_VIOLET};
+  padding: 0.8rem 1rem; border-radius: 0.3rem; margin: 0.5rem 0;
+}}
+
+/* Menu latéral : titres de sections en petites majuscules grasses violettes, pages plus lisibles */
+[data-testid="stNavSectionHeader"],
+[data-testid="stNavSectionHeader"] * {{
+  font-family: 'Montserrat', sans-serif; font-size: 0.8rem !important; font-weight: 700 !important;
+  text-transform: uppercase; letter-spacing: 0.06em; color: {SNCF_VIOLET} !important;
+}}
+[data-testid="stSidebarNavLink"] span {{ font-size: 1rem; font-weight: 500; color: #1F1F1F; }}
+
+/* État des données : bloc compact */
+.rf-etat {{ font-size: 0.85rem; line-height: 1.8; }}
+.rf-etat-titre {{
+  font-family: 'Montserrat', sans-serif; font-size: 0.8rem; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.06em; color: {SNCF_VIOLET}; margin-bottom: 0.2rem;
+}}
+.rf-etat-ligne {{ cursor: help; }}
+.rf-etat-collecte {{ font-size: 0.75rem; color: #7A6A76; margin-top: 0.3rem; }}
+
+/* Pas de grisé pendant les recalculs : la page se met à jour sur place */
+[data-stale="true"] {{ opacity: 1 !important; transition: none !important; }}
+
+/* Barre de chargement : cadre fin et remplissage continu en dégradé SNCF */
+.rf-chargement {{ margin: 2rem 0; max-width: 520px; }}
+.rf-chargement-texte {{
+  display: inline-block; font-family: 'Montserrat', sans-serif; font-size: 0.95rem;
+  font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 0.5rem;
+  background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}}
+.rf-chargement-cadre {{
+  height: 28px; padding: 4px; border: 2px solid;
+  border-image: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE}) 1;
+}}
+.rf-chargement-remplissage {{
+  height: 100%; transition: width 0.3s ease;
+  background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
+}}
+</style>
+"""
+
+# --- Anciennes couleurs (graphique d'évolution de Romain, réutilisé plus tard) ---
 # Palette catégorielle validée pour les daltoniens, utilisée dans un ORDRE FIXE.
 # Slot 1 = ensemble du réseau ; slots 2 à 4 = éléments choisis dans le filtre.
 COULEUR_ENSEMBLE = "#2a78d6"                          # bleu
@@ -55,8 +188,10 @@ MOIS_FR = ["janv.", "févr.", "mars", "avr.", "mai", "juin",
 def mois_fr(date: pd.Timestamp) -> str:
     return f"{MOIS_FR[date.month - 1]} {date.year}"
 
+
 def date_fr(date: pd.Timestamp) -> str:
     return f"{date.day} {MOIS_FR[date.month - 1]} {date.year}"
+
 
 def pct(valeur: float) -> str:
     return f"{valeur:.1f} %".replace(".", ",")
@@ -67,42 +202,32 @@ def entier(valeur: float) -> str:
 
 
 # =============================================================================
-# EN-TÊTE ET PIED DE PAGE (toutes les pages)
+# EN-TÊTE, ENCADRÉS ET PIED DE PAGE (toutes les pages)
 # =============================================================================
+
+def appliquer_style() -> None:
+    """Charge la feuille de style commune (à appeler une fois, dans app.py)."""
+    st.markdown(STYLE, unsafe_allow_html=True)
+
+
 def afficher_en_tete() -> None:
     """Nom du tableau de bord en haut de chaque page, texte en dégradé SNCF."""
-    st.markdown(
-        f"""<div style="display: inline-block; font-size: 2.2rem; font-weight: 800;
-                        line-height: 1.15; margin-bottom: 0.8rem;
-                        background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
-                        -webkit-background-clip: text; background-clip: text; color: transparent;">
-              Tableau de bord – Régularité trains SNCF
-            </div>""",
-        unsafe_allow_html=True,
-    )
+    st.markdown('<div class="rf-en-tete">Tableau de bord – Régularité trains SNCF</div>', unsafe_allow_html=True)
 
 
-def titre_page(titre: str, question: str) -> None:
-    """Titre de la page dans un bandeau en dégradé SNCF, avec la question à laquelle elle répond."""
-    st.markdown(
-        f"""<div style="background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
-                        color: white; padding: 0.9rem 1.2rem; border-radius: 0.6rem; margin-bottom: 1rem;">
-              <div style="font-size: 1.8rem; font-weight: 700; line-height: 1.2;">{titre}</div>
-              <div style="font-size: 1rem; opacity: 0.9; margin-top: 0.2rem;">{question}</div>
-            </div>""",
-        unsafe_allow_html=True,
-    )
+def titre_page(titre: str) -> None:
+    """Titre de la page dans un bandeau en dégradé SNCF."""
+    st.markdown(f'<div class="rf-bandeau"><div class="rf-titre">{titre}</div></div>', unsafe_allow_html=True)
 
 
 def en_construction() -> None:
     """Encadré « page en construction », aux couleurs SNCF."""
-    st.markdown(
-        f"""<div style="border-left: 4px solid {SNCF_MAGENTA}; background: #F6F1F5;
-                        padding: 0.8rem 1rem; border-radius: 0.3rem; color: {SNCF_VIOLET};">
-              Page en construction.
-            </div>""",
-        unsafe_allow_html=True,
-    )
+    st.markdown('<div class="rf-construction">Page en construction.</div>', unsafe_allow_html=True)
+
+
+def encadre_info(texte: str) -> None:
+    """Message d'information aux couleurs SNCF (ex. pas de données pour ce mois)."""
+    st.markdown(f'<div class="rf-info">{texte}</div>', unsafe_allow_html=True)
 
 
 def afficher_pied_de_page() -> None:
@@ -116,38 +241,210 @@ def afficher_pied_de_page() -> None:
 
 
 # =============================================================================
+# CHARGEMENT (barre de progression au premier affichage)
+# =============================================================================
+
+def barre_chargement(zone, avancement: float, texte: str) -> None:
+    """Dessine la barre de chargement dans une zone réservée (st.empty)."""
+    zone.markdown(
+        f'<div class="rf-chargement"><div class="rf-chargement-texte">{texte}</div>'
+        f'<div class="rf-chargement-cadre">'
+        f'<div class="rf-chargement-remplissage" style="width: {avancement:.0%}"></div>'
+        f'</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def precharger_donnees() -> None:
+    """Écran de chargement au premier affichage de la session.
+
+    Les étapes sont réelles. Chacune occupe au moins sa part de la durée minimale
+    (CHARGEMENT_DUREE_MIN dans config.env), pour que la barre soit visible.
+    Si le chargement est plus long, la barre suit le vrai rythme. Ensuite tout
+    est en cache et la barre n'apparaît plus.
+    """
+    if st.session_state.get("donnees_chargees"):
+        return
+    duree_min = float(CONFIG.get("CHARGEMENT_DUREE_MIN", 1.0))
+    zone = st.empty()
+    etapes = [
+        ("Lecture des données de régularité", charger_regularite),
+        ("Lecture de l'état d'alimentation", etat_alimentation),
+        ("Préparation du mois du rapport", lambda: mois_par_defaut(charger_regularite())),
+    ]
+    debut = time.monotonic()
+    for numero, (texte, fonction) in enumerate(etapes, start=1):
+        barre_chargement(zone, (numero - 1) / len(etapes), f"{texte}…")
+        fonction()
+        attente = debut + duree_min * numero / len(etapes) - time.monotonic()
+        if attente > 0:
+            time.sleep(attente)
+    barre_chargement(zone, 1, "Données prêtes")
+    time.sleep(0.2)
+    zone.empty()
+    st.session_state["donnees_chargees"] = True
+
+
+# =============================================================================
 # ÉTAT DES DONNÉES (barre latérale, toutes les pages)
 # =============================================================================
 
+# Ordre d'affichage des services, partout dans le dashboard : grandes lignes d'abord
+ORDRE_SERVICES = ["TGV", "Intercités", "TER"]
 PASTILLES = {"À jour": "🟢", "En retard": "🟠", "Interrompu": "🔴"}
 
 
 def afficher_etat_sidebar() -> None:
-    """Une pastille par type de train : dernier mois publié et statut d'alimentation.
+    """Bloc compact dans la barre latérale : une pastille par type de train.
 
+    Le détail (statut, décalage, date SNCF) s'affiche au survol de chaque ligne.
     Tout est calculé à partir des données (etat_alimentation) : rien n'est écrit à la main.
     """
     etat = etat_alimentation()
-    with st.sidebar:
-        st.markdown("**État des données**")
-        if etat is None:
-            st.caption("État inconnu : relancez le pipeline (`bash run.sh`).")
-            return
-        for type_train, ligne in etat.iterrows():
-            maj = date_fr(ligne["date_maj_sncf"]) if pd.notna(ligne["date_maj_sncf"]) else "inconnue"
-            st.markdown(
-                f"{PASTILLES[ligne['statut']]} **{type_train}** · {mois_fr(ligne['dernier_mois'])}",
-                help=(
-                    f"Statut : {ligne['statut']}. Dernier mois publié : {mois_fr(ligne['dernier_mois'])}, "
-                    f"soit {ligne['decalage_mois']} mois de décalage avec aujourd'hui. "
-                    f"Jeu mis à jour par la SNCF le {maj}."
-                ),
-            )
-        collecte = pd.Timestamp(etat["date_collecte"].max())
-        st.caption(f"Dernière collecte : {date_fr(collecte)} à {collecte:%H:%M}")
-        
+    if etat is None:
+        etat = etat.reindex([service for service in ORDRE_SERVICES if service in etat.index])
+        st.sidebar.caption("État des données inconnu : relancez le pipeline (`bash run.sh`).")
+        return
+
+    lignes = []
+    for type_train, ligne in etat.iterrows():
+        maj = date_fr(ligne["date_maj_sncf"]) if pd.notna(ligne["date_maj_sncf"]) else "inconnue"
+        infobulle = (
+            f"Statut : {ligne['statut']}. Dernier mois publié : {mois_fr(ligne['dernier_mois'])}, "
+            f"soit {ligne['decalage_mois']} mois de décalage avec aujourd'hui. "
+            f"Jeu mis à jour par la SNCF le {maj}."
+        )
+        lignes.append(
+            f'<div class="rf-etat-ligne" title="{html.escape(infobulle)}">'
+            f'{PASTILLES[ligne["statut"]]} <b>{type_train}</b> · {mois_fr(ligne["dernier_mois"])}</div>'
+        )
+    collecte = pd.Timestamp(etat["date_collecte"].max())
+    st.sidebar.markdown(
+        '<div class="rf-etat"><div class="rf-etat-titre">État des données</div>'
+        + "".join(lignes)
+        + f'<div class="rf-etat-collecte">Dernière collecte : {date_fr(collecte)} à {collecte:%H:%M}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
 # =============================================================================
 # FILTRES
+# =============================================================================
+
+def filtre_mois(df: pd.DataFrame) -> pd.Timestamp:
+    """Sélecteur du mois du rapport (un seul mois), du plus récent au plus ancien."""
+    mois = sorted(pd.to_datetime(df["date"].unique()), reverse=True)
+    defaut = mois_par_defaut(df)
+    choix = st.selectbox(
+        "Mois du rapport", mois, index=mois.index(defaut),
+        format_func=mois_fr, key="mois_rapport",
+    )
+    return pd.Timestamp(choix)
+
+
+def choix_vue(options: list[str], cle: str) -> str:
+    """Grand sélecteur de vue (ex. Grandes lignes | TER), sur les 2/3 de la largeur.
+
+    Deux boutons sans cadre séparés par un trait ; l'option active est en noir,
+    l'autre en gris. Chaque zone est proportionnelle à la longueur de son texte,
+    pour que le trait tombe à mi-chemin entre les deux mots.
+    Le choix est enregistré par un callback (on_click), exécuté AVANT l'affichage :
+    la page n'est dessinée qu'une fois par clic.
+    """
+    st.session_state.setdefault(cle, options[0])
+
+    def choisir(option: str) -> None:
+        st.session_state[cle] = option
+
+    zone, _ = st.columns([2, 1])
+    with zone, st.container(key=f"vue-{cle}"):
+        for colonne, option in zip(st.columns([len(o) + 8 for o in options]), options):
+            with colonne:
+                st.button(
+                    option, key=f"{cle}__{option}", width="stretch",
+                    type="primary" if st.session_state[cle] == option else "secondary",
+                    on_click=choisir, args=(option,),
+                )
+    return st.session_state[cle]
+
+
+def coches_actuelles(cle: str, options: list[str]) -> list[str]:
+    """Options cochées d'un filtre_coches, lues AVANT de l'afficher (cochées par défaut).
+
+    Sert aux filtres liés : la liste d'un filtre dépend de ce qui est coché dans l'autre.
+    """
+    return [option for option in options if st.session_state.get(f"{cle}__{option}", True)]
+
+
+def filtre_coches(libelle: str, options: list[str], cle: str) -> list[str]:
+    """Liste déroulante à cocher, avec une case « Tout ». Tout est coché par défaut.
+
+    Renvoie les options cochées. Le bouton affiche un résumé de la sélection
+    (« Toutes », « Bretagne », « 3 sélectionnées »…) au lieu d'étiquettes à croix.
+    """
+    cle_tout = f"{cle}__tout"
+    cles = {option: f"{cle}__{option}" for option in options}
+    for k in (cle_tout, *cles.values()):
+        st.session_state.setdefault(k, True)
+
+    # Les options peuvent changer (filtres liés) : « Tout » reflète la liste ACTUELLE
+    st.session_state[cle_tout] = all(st.session_state[k] for k in cles.values())
+
+    def basculer_tout() -> None:      # « Tout » coche ou décoche toutes les cases
+        for k in cles.values():
+            st.session_state[k] = st.session_state[cle_tout]
+
+    def mettre_a_jour_tout() -> None:  # « Tout » reste coché seulement si tout l'est
+        st.session_state[cle_tout] = all(st.session_state[k] for k in cles.values())
+
+    coches = [option for option, k in cles.items() if st.session_state[k]]
+    if len(coches) == len(options):
+        resume = "Toutes"
+    elif not coches:
+        resume = "Aucune"
+    elif len(coches) == 1:
+        resume = coches[0]
+    else:
+        resume = f"{len(coches)} sélectionnées"
+
+    st.markdown(f'<p class="rf-label">{libelle}</p>', unsafe_allow_html=True)
+    # Le conteneur « coches-… » permet au CSS d'élargir le bouton à toute la colonne
+    with st.container(key=f"coches-{cle}"), st.popover(resume):
+        st.checkbox("Tout", key=cle_tout, on_change=basculer_tout)
+        for option, k in cles.items():
+            st.checkbox(option, key=k, on_change=mettre_a_jour_tout)
+    return coches
+
+
+def filtres_gares(liaisons: pd.DataFrame, cle: str, col_depart, col_arrivee) -> pd.DataFrame:
+    """Filtres « Gare de départ » et « Gare d'arrivée » liés l'un à l'autre.
+
+    liaisons : lignes du service et du mois choisis (colonnes gare_depart, gare_arrivee).
+    Chaque liste ne propose que les gares compatibles avec ce qui est coché dans l'autre.
+    Renvoie les lignes des liaisons sélectionnées.
+    """
+    cle_dep, cle_arr = f"{cle}_depart", f"{cle}_arrivee"
+    tous_departs = sorted(liaisons["gare_depart"].unique())
+    toutes_arrivees = sorted(liaisons["gare_arrivee"].unique())
+
+    # Ce qui est coché dans chaque filtre (état actuel, avant affichage)
+    arrivees_cochees = coches_actuelles(cle_arr, toutes_arrivees)
+    departs_coches = coches_actuelles(cle_dep, tous_departs)
+
+    # Départs proposés : ceux qui mènent à une arrivée cochée, et inversement
+    options_dep = sorted(liaisons.loc[liaisons["gare_arrivee"].isin(arrivees_cochees), "gare_depart"].unique())
+    options_arr = sorted(liaisons.loc[liaisons["gare_depart"].isin(departs_coches), "gare_arrivee"].unique())
+
+    with col_depart:
+        departs = filtre_coches("Gare de départ", options_dep, cle=cle_dep)
+    with col_arrivee:
+        arrivees = filtre_coches("Gare d'arrivée", options_arr, cle=cle_arr)
+
+    return liaisons[liaisons["gare_depart"].isin(departs) & liaisons["gare_arrivee"].isin(arrivees)]
+
+
+# =============================================================================
+# ANCIENS BLOCS DE ROMAIN (pages par type de train), réutilisés pour la page Dynamique
 # =============================================================================
 
 def afficher_filtres(df_type: pd.DataFrame, df_dim: pd.DataFrame, type_train: str):
@@ -203,10 +500,6 @@ def couleurs_stables(selection: list[str], type_train: str) -> dict[str, str]:
     return attribuees
 
 
-# =============================================================================
-# INDICATEURS CLÉS (KPI)
-# =============================================================================
-
 def afficher_kpis(df_type: pd.DataFrame, debut: pd.Timestamp, fin: pd.Timestamp) -> None:
     """4 encadrés sur la période choisie, comparés à la même période un an plus tôt."""
     periode = df_type[df_type["date"].between(debut, fin)]
@@ -245,10 +538,6 @@ def afficher_kpis(df_type: pd.DataFrame, debut: pd.Timestamp, fin: pd.Timestamp)
     if not comparable:
         st.caption("Pas de comparaison sur un an : données de l'année précédente incomplètes.")
 
-
-# =============================================================================
-# SÉRIE D'ÉVOLUTION
-# =============================================================================
 
 def _serie(df: pd.DataFrame, lissage: bool) -> pd.DataFrame:
     """Une série mensuelle (comptages additionnés, taux recalculés)."""
@@ -310,15 +599,10 @@ def afficher_evolution(df_type, df_dim, debut, fin, selection, indicateur, lissa
             st.write("Aucune donnée sur cette période.")
 
 
-# =============================================================================
-# PAGE COMPLÈTE D'UN TYPE DE TRAIN
-# =============================================================================
-
 def afficher_page(type_train: str, introduction: str):
-    """En-tête, filtres, KPI et évolution d'un type de train.
+    """En-tête, filtres, KPI et évolution d'un type de train (ancienne page de Romain).
 
-    Renvoie (données du type, début, fin) pour les blocs suivants de la page
-    (carte, causes…), afin qu'ils utilisent la même période.
+    Renvoie (données du type, début, fin) pour les blocs suivants de la page.
     """
     df = charger_regularite()
     df_type = donnees_type(df, type_train)

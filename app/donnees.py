@@ -54,7 +54,7 @@ LIBELLE_DIMENSION = {"region": "Régions", "gare": "Gares"}
 # CHARGEMENT
 # =============================================================================
 
-@st.cache_data
+@st.cache_data(show_spinner=False)
 def _lire_csv(chemin: str, date_modification: float, colonnes_dates: tuple[str, ...] = ("date",)) -> pd.DataFrame:
     """Lit un CSV une seule fois (mis en cache).
 
@@ -186,3 +186,17 @@ def etat_alimentation(aujourd_hui: pd.Timestamp | None = None) -> pd.DataFrame |
         labels=STATUTS_ALIMENTATION,
     ).astype(str)
     return etat.set_index("type_train")
+
+def mois_par_defaut(df: pd.DataFrame) -> pd.Timestamp:
+    """Mois proposé par défaut : le dernier mois disponible pour TOUS les services à jour.
+
+    Exemple : TER jusqu'en oct. 2026, TGV jusqu'en sept. 2026 → sept. 2026.
+    Les services en retard ou interrompus sont ignorés pour ne pas bloquer le rapport.
+    Sans état d'alimentation, on prend le mois le plus récent des données.
+    """
+    etat = etat_alimentation()
+    if etat is not None:
+        a_jour = etat.loc[etat["statut"] == "À jour", "dernier_mois"]
+        if not a_jour.empty:
+            return a_jour.min()
+    return df["date"].max()

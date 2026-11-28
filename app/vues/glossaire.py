@@ -9,7 +9,7 @@ import streamlit as st
 from composants import mois_fr, titre_page
 from donnees import charger_regularite, disponibilite
 
-titre_page("Glossaire et méthodologie", "Définitions, calculs, sources et fraîcheur des données.")
+titre_page("Glossaire et méthodologie")
 st.write(
     "Quels trains et quelles liaisons sont les plus touchés, et pourquoi ? "
     "Ce tableau de bord suit chaque mois la régularité et les annulations des "
