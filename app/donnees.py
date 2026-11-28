@@ -12,10 +12,35 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-# --- Chemins (aucun chemin en dur : même logique que src/preprocess.py) -------
+
+# --- Configuration (aucun chemin ni seuil en dur : tout vient de config/config.env) ---
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PROCESSED_DIR = PROJECT_ROOT / os.environ.get("PROCESSED_DIR", "data/processed")
+CONFIG_FILE = PROJECT_ROOT / "config" / "config.env"
+
+
+def lire_config() -> dict[str, str]:
+    """Lit les paramètres simples (CLE=valeur) de config/config.env.
+
+    Le dashboard peut être lancé seul (streamlit run app/app.py) : il lit donc
+    la configuration lui-même au lieu de dépendre de run.sh. Les tableaux Bash
+    (ex. DATASETS=(...)) et les commentaires sont ignorés. Une variable
+    d'environnement du même nom est prioritaire (ex. définie par Docker).
+    """
+    config = {}
+    if CONFIG_FILE.is_file():
+        for ligne in CONFIG_FILE.read_text(encoding="utf-8").splitlines():
+            ligne = ligne.split("#", 1)[0].strip()
+            if "=" not in ligne or ligne.endswith("("):
+                continue
+            cle, valeur = ligne.split("=", 1)
+            config[cle.strip()] = valeur.strip().strip('"')
+    return {**config, **{cle: os.environ[cle] for cle in config if cle in os.environ}}
+
+
+CONFIG = lire_config()
+PROCESSED_DIR = PROJECT_ROOT / CONFIG.get("PROCESSED_DIR", "data/processed")
 FICHIER_REGULARITE = PROCESSED_DIR / "regularite_mensuelle.csv"
+FICHIER_ETAT = PROCESSED_DIR / "etat_alimentation.csv"
 
 COMPTAGES = ["trains_prevus", "trains_circules", "trains_annules", "trains_en_retard"]
 
@@ -30,13 +55,13 @@ LIBELLE_DIMENSION = {"region": "Régions", "gare": "Gares"}
 # =============================================================================
 
 @st.cache_data
-def _lire_csv(chemin: str, date_modification: float) -> pd.DataFrame:
-    """Lit le CSV une seule fois (mis en cache).
+def _lire_csv(chemin: str, date_modification: float, colonnes_dates: tuple[str, ...] = ("date",)) -> pd.DataFrame:
+    """Lit un CSV une seule fois (mis en cache).
 
     date_modification fait partie de la clé du cache : si le pipeline
     régénère le fichier, il est relu automatiquement.
     """
-    return pd.read_csv(chemin, parse_dates=["date"])
+    return pd.read_csv(chemin, parse_dates=list(colonnes_dates))
 
 
 def charger_regularite() -> pd.DataFrame:
@@ -129,3 +154,35 @@ def disponibilite(df: pd.DataFrame) -> pd.DataFrame:
         (plus_recent.year - dispo["fin"].dt.year) * 12 + (plus_recent.month - dispo["fin"].dt.month)
     )
     return dispo
+
+
+STATUTS_ALIMENTATION = ["À jour", "En retard", "Interrompu"]
+
+
+def etat_alimentation(aujourd_hui: pd.Timestamp | None = None) -> pd.DataFrame | None:
+    """État de chaque service : dernier mois publié, décalage et statut.
+
+    Calculé à l'affichage, et non à l'étape 2, car le statut dépend de la date
+    du jour. Seuils : ALERTE_DECALAGE_MAX_OK / _MAX_RETARD dans config.env.
+    Renvoie None si etat_alimentation.csv n'existe pas encore.
+    """
+    if not FICHIER_ETAT.is_file():
+        return None
+    etat = _lire_csv(
+        str(FICHIER_ETAT), FICHIER_ETAT.stat().st_mtime,
+        ("premier_mois", "dernier_mois", "date_maj_sncf"),
+    ).copy()
+
+    aujourd_hui = aujourd_hui or pd.Timestamp.today()
+    dernier = etat["dernier_mois"]
+    etat["decalage_mois"] = (aujourd_hui.year - dernier.dt.year) * 12 + (aujourd_hui.month - dernier.dt.month)
+
+    # Valeurs de secours si config.env est incomplet
+    max_ok = int(CONFIG.get("ALERTE_DECALAGE_MAX_OK", 2))
+    max_retard = int(CONFIG.get("ALERTE_DECALAGE_MAX_RETARD", 4))
+    etat["statut"] = pd.cut(
+        etat["decalage_mois"],
+        bins=[float("-inf"), max_ok, max_retard, float("inf")],
+        labels=STATUTS_ALIMENTATION,
+    ).astype(str)
+    return etat.set_index("type_train")
