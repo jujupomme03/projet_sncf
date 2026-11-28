@@ -7,6 +7,9 @@
 #   2. vérifie : code retour de curl, code HTTP, fichier non vide,
 #      JSON valide, au moins 1 enregistrement
 #   3. enregistre la réponse TELLE QUELLE dans data/raw/<dataset_id>.json
+#   4. télécharge aussi ses métadonnées (date de mise à jour par la SNCF)
+#      dans data/raw/metadata/<dataset_id>.json. Un échec à cette étape
+#      donne un simple avertissement, sans arrêter la collecte.
 #
 # Usage : bash scripts/collect.sh   (normalement appelé par run.sh)
 # =============================================================================
@@ -35,12 +38,13 @@ load_config() {
   # shellcheck source=../config/config.env
   source "$CONFIG_FILE"
   RAW_PATH="${PROJECT_ROOT}/${RAW_DIR}"
+  METADATA_PATH="${PROJECT_ROOT}/${METADATA_DIR}"
 }
 
 # Crée les dossiers nécessaires et définit le fichier de log.
 prepare_dirs() {
   umask 027      # tout fichier créé ensuite : 640 ; tout dossier : 750
-  mkdir -p "$RAW_PATH" "${PROJECT_ROOT}/${LOG_DIR}"
+  mkdir -p "$RAW_PATH" "$METADATA_PATH" "${PROJECT_ROOT}/${LOG_DIR}"
 
   # Lancé seul (sans run.sh), le script crée son propre fichier de log.
   # Lancé par run.sh, il réutilise le LOG_FILE commun transmis par run.sh.
@@ -59,35 +63,67 @@ check_dependencies() {
   log_info "Dépendances OK : curl + ${PYTHON_BIN#"$PROJECT_ROOT"/}"
 }
 
-# Vérifie qu'un fichier est un JSON valide (une liste d'enregistrements)
-# et affiche le nombre d'enregistrements.
-# Code de retour différent de 0 si le JSON est invalide.
+# Validateur des données : le fichier doit être une liste JSON non vide.
+# Écrit le nombre d'enregistrements (si OK) ou la raison du refus (code ≠ 0).
 # Le fichier est seulement LU, jamais modifié.
 count_records() {
   "$PYTHON_BIN" - "$1" <<'PYEOF'
 import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    data = json.load(f)            # échoue si le JSON est invalide
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+except ValueError:                 # JSON invalide ou encodage illisible
+    sys.stdout.write("le contenu reçu n'est pas un JSON valide")
+    sys.exit(1)
 if not isinstance(data, list):
-    sys.exit(2)                    # l'export doit être une liste
+    sys.stdout.write("le JSON n'est pas une liste d'enregistrements")
+    sys.exit(1)
+if not data:
+    sys.stdout.write("le JSON ne contient aucun enregistrement")
+    sys.exit(1)
 sys.stdout.write(str(len(data)))   # pas de retour à la ligne (évite un \r sous Windows)
 PYEOF
 }
 
-# Télécharge UN jeu de données et le vérifie. Renvoie 1 en cas d'échec.
-# Usage : download_dataset "regularite-mensuelle-ter"
-download_dataset() {
-  local dataset_id="$1"
-  local url="${API_BASE_URL}/${dataset_id}/exports/${EXPORT_FORMAT}"
-  local output="${RAW_PATH}/${dataset_id}.${EXPORT_FORMAT}"
-  local tmp_file http_code nb_records
+# Validateur des métadonnées : le fichier doit contenir la date de dernière
+# modification du jeu par la SNCF (champ metas.default.modified).
+# Écrit cette date (si OK) ou la raison du refus (code ≠ 0).
+# Le fichier est seulement LU, jamais modifié.
+check_metadata() {
+  "$PYTHON_BIN" - "$1" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+except ValueError:
+    sys.stdout.write("le contenu reçu n'est pas un JSON valide")
+    sys.exit(1)
+modified = None
+if isinstance(data, dict):
+    modified = data.get("metas", {}).get("default", {}).get("modified")
+if not modified:
+    sys.stdout.write("date de dernière modification (metas.default.modified) absente")
+    sys.exit(1)
+sys.stdout.write(modified)
+PYEOF
+}
 
-  # On télécharge d'abord dans un fichier temporaire :
-  # en cas d'échec, l'ancienne version valide n'est jamais écrasée.
-  tmp_file="$(mktemp "${RAW_PATH}/.${dataset_id}.tmp.XXXXXX")" || return 1
 
-  log_info "Téléchargement de '${dataset_id}'"
+# Télécharge une URL dans un fichier et la vérifie (5 contrôles).
+# Usage : fetch_json <url> <fichier_final> <validateur>
+#   validateur : fonction qui reçoit le fichier téléchargé, écrit un résumé
+#   (ex. nombre d'enregistrements) et renvoie un code ≠ 0 si le contenu est refusé.
+# Le résumé est placé dans la variable FETCH_SUMMARY. Renvoie 1 en cas d'échec.
+fetch_json() {
+  local url="$1" output="$2" validator="$3"
+  local tmp_file http_code
+
+  FETCH_SUMMARY=""
   log_info "  URL : ${url}"
+
+  # On télécharge d'abord dans un fichier temporaire, à côté du fichier final :
+  # en cas d'échec, l'ancienne version valide n'est jamais écrasée.
+  tmp_file="$(mktemp "$(dirname "$output")/.$(basename "$output").tmp.XXXXXX")" || return 1
 
   # --- Contrôle 1 : curl a-t-il réussi ? (réseau, DNS, délai dépassé...) ---
   if ! http_code="$(curl --silent --show-error --location \
@@ -115,15 +151,9 @@ download_dataset() {
     return 1
   fi
 
-  # --- Contrôle 4 : est-ce un JSON valide ? ---
-  if ! nb_records="$(count_records "$tmp_file" 2>/dev/null)"; then
-    log_error "  Le contenu reçu n'est pas un JSON valide."
-    return 1
-  fi
-
-  # --- Contrôle 5 : contient-il au moins un enregistrement ? ---
-  if (( nb_records == 0 )); then
-    log_error "  Le JSON ne contient aucun enregistrement."
+  # --- Contrôles 4 et 5 : le contenu est-il valide ? (délégués au validateur) ---
+  if ! FETCH_SUMMARY="$("$validator" "$tmp_file" 2>/dev/null)"; then
+    log_error "  Contenu refusé : ${FETCH_SUMMARY:-fichier illisible}."
     return 1
   fi
 
@@ -134,15 +164,39 @@ download_dataset() {
   fi
   mv -f "$tmp_file" "$output" || return 1
   chmod 440 "$output" || log_warn "  Impossible de poser les droits 440."
-
-  log_info "  OK : ${nb_records} enregistrements, $(du -h "$output" | cut -f1) → ${RAW_DIR}/$(basename "$output")"
 }
+
+# Télécharge UN jeu de données et le vérifie. Renvoie 1 en cas d'échec.
+# Usage : download_dataset "regularite-mensuelle-ter"
+download_dataset() {
+  local dataset_id="$1"
+  local output="${RAW_PATH}/${dataset_id}.${EXPORT_FORMAT}"
+
+  log_info "Téléchargement de '${dataset_id}'"
+  fetch_json "${API_BASE_URL}/${dataset_id}/exports/${EXPORT_FORMAT}" "$output" count_records || return 1
+  log_info "  OK : ${FETCH_SUMMARY} enregistrements, $(du -h "$output" | cut -f1) → ${RAW_DIR}/$(basename "$output")"
+}
+
+# Télécharge les métadonnées d'un jeu (dont sa date de dernière modification
+# par la SNCF). Renvoie 1 en cas d'échec.
+# Usage : download_metadata "regularite-mensuelle-ter"
+download_metadata() {
+  local dataset_id="$1"
+  local output="${METADATA_PATH}/${dataset_id}.json"
+
+  log_info "Métadonnées de '${dataset_id}'"
+  fetch_json "${API_BASE_URL}/${dataset_id}" "$output" check_metadata || return 1
+  log_info "  OK : modifié par la SNCF le ${FETCH_SUMMARY%%T*} → ${METADATA_DIR}/$(basename "$output")"
+}
+
 
 # Supprime les fichiers temporaires restants (appelée automatiquement à la fin).
 cleanup() {
-  if [[ -n "${RAW_PATH:-}" ]]; then
-    rm -f "${RAW_PATH}"/.*.tmp.* 2>/dev/null || true
-  fi
+  local dir
+  for dir in "${RAW_PATH:-}" "${METADATA_PATH:-}"; do
+    [[ -n "$dir" ]] && rm -f "$dir"/.*.tmp.* 2>/dev/null
+  done
+  return 0
 }
 
 # =============================================================================
@@ -153,7 +207,7 @@ main() {
   prepare_dirs
   check_dependencies
 
-  log_step "ÉTAPE 1 : COLLECTE (${#DATASETS[@]} jeux de données)"
+  log_step "ÉTAPE 1 : COLLECTE (${#DATASETS[@]} jeux de données + métadonnées)"
   log_info "Fichier de log : ${LOG_FILE#"$PROJECT_ROOT"/}"
 
   local dataset_id
@@ -161,6 +215,10 @@ main() {
     if ! download_dataset "$dataset_id"; then
       log_error "Collecte interrompue : échec sur '${dataset_id}'."
       exit 1
+    fi
+    # Les métadonnées sont un complément : un échec ne bloque pas le pipeline.
+    if ! download_metadata "$dataset_id"; then
+      log_warn "  Métadonnées non mises à jour pour '${dataset_id}' : la date SNCF affichée sera celle de la dernière collecte réussie (ou « inconnue »)."
     fi
   done
 
