@@ -200,3 +200,16 @@ def mois_par_defaut(df: pd.DataFrame) -> pd.Timestamp:
         if not a_jour.empty:
             return a_jour.min()
     return df["date"].max()
+
+def indicateurs_mois(df: pd.DataFrame, mois: pd.Timestamp) -> pd.Series | None:
+    """Comptages et taux d'un mois sur une sélection (comptages additionnés, puis taux recalculés).
+
+    En plus de total() : trains à l'heure, et part des trains PRÉVUS arrivés en retard.
+    Renvoie None si la sélection n'a aucune donnée ce mois-là.
+    """
+    resultat = total(df[df["date"] == mois])
+    if resultat is None:
+        return None
+    resultat["trains_a_l_heure"] = resultat["trains_circules"] - resultat["trains_en_retard"]
+    resultat["taux_retard"] = resultat["trains_en_retard"] / resultat["trains_prevus"] * 100
+    return resultat

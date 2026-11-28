@@ -21,6 +21,7 @@ from donnees import (
     disponibilite,
     donnees_type,
     etat_alimentation,
+    indicateurs_mois,
     lisser_12_mois,
     mois_par_defaut,
     par_dimension,
@@ -159,6 +160,30 @@ STYLE = f"""
   height: 100%; transition: width 0.3s ease;
   background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
 }}
+
+/* Tuiles KPI */
+.rf-kpi {{
+  background: #FFFFFF; border: 1px solid #EADFE7; border-radius: 0.8rem;
+  box-shadow: inset 0 4px 0 0 {SNCF_MAGENTA}, 0 1px 3px rgba(130, 39, 111, 0.06);
+  padding: 1.1rem 1.1rem 0.8rem; margin-top: 0.8rem; cursor: help;
+}}
+.rf-kpi-libelle {{
+  font-family: 'Montserrat', sans-serif; font-size: 0.78rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.06em; color: {SNCF_VIOLET};
+}}
+.rf-kpi-valeur {{
+  font-family: 'Montserrat', sans-serif; font-size: 2.3rem; font-weight: 800;
+  color: #1F1F1F; line-height: 1.1; margin: 0.35rem 0 0.15rem;
+}}
+.rf-kpi-detail {{ font-size: 0.8rem; color: #7A6A76; margin-bottom: 0.5rem; }}
+.rf-kpi-ecart {{
+  display: flex; justify-content: space-between; font-size: 0.85rem;
+  border-top: 1px solid #F1E8EE; padding-top: 0.35rem; margin-top: 0.35rem;
+}}
+.rf-ref {{ color: #7A6A76; }}
+.rf-bon {{ color: #1B873F; font-weight: 600; }}
+.rf-mauvais {{ color: {SNCF_ROUGE}; font-weight: 600; }}
+.rf-neutre {{ color: #4A4A4A; font-weight: 600; }}s
 </style>
 """
 
@@ -441,6 +466,84 @@ def filtres_gares(liaisons: pd.DataFrame, cle: str, col_depart, col_arrivee) -> 
         arrivees = filtre_coches("Gare d'arrivée", options_arr, cle=cle_arr)
 
     return liaisons[liaisons["gare_depart"].isin(departs) & liaisons["gare_arrivee"].isin(arrivees)]
+
+
+# =============================================================================
+# TUILES KPI (Synthèse du mois)
+# =============================================================================
+
+# (libellé, colonne, mode d'écart, sens, aide)
+#   mode : "pt" = écart en points (taux) ; "pct" = écart relatif en % (volume)
+#   sens : +1 = une hausse est bonne ; -1 = une hausse est mauvaise ; 0 = neutre
+KPIS = [
+    ("Trains prévus", "trains_prevus", "pct", 0,
+     "Nombre de trains programmés dans le mois, sur la sélection."),
+    ("Régularité", "taux_regularite", "pt", +1,
+     "Part des trains arrivés à l'heure parmi ceux qui ont circulé (indicateur officiel SNCF)."),
+    ("En retard", "taux_retard", "pt", -1,
+     "Part des trains prévus arrivés en retard (seuil selon le service : voir le glossaire)."),
+    ("Annulés", "taux_annulation", "pt", -1,
+     "Part des trains prévus qui ont été annulés."),
+]
+
+
+def _ecart(actuel: pd.Series, reference: pd.Series | None, colonne: str, mode: str, sens: int) -> tuple[str, str]:
+    """Texte de l'écart (« ▲ +0,8 pt ») et classe CSS de sa couleur (bon / mauvais / neutre)."""
+    if reference is None or pd.isna(reference[colonne]) or pd.isna(actuel[colonne]) or reference[colonne] == 0:
+        return "non disponible", "rf-neutre"
+    ecart = actuel[colonne] - reference[colonne]
+    if mode == "pct":
+        ecart = ecart / reference[colonne] * 100
+    ecart = round(ecart, 1)
+    texte = (f"{ecart:+.1f} pt" if mode == "pt" else f"{ecart:+.1f} %").replace(".", ",")
+    fleche = "▲" if ecart > 0 else "▼" if ecart < 0 else "="
+    if sens == 0 or ecart == 0:
+        classe = "rf-neutre"
+    else:
+        classe = "rf-bon" if ecart * sens > 0 else "rf-mauvais"
+    return f"{fleche} {texte}", classe
+
+
+def afficher_tuiles(df_selection: pd.DataFrame, mois: pd.Timestamp, detail_volume: str) -> None:
+    """4 tuiles KPI du mois choisi, comparées à M-1 et N-1 sur le MÊME périmètre.
+
+    df_selection : toutes les dates de la sélection (liaisons ou régions choisies).
+    detail_volume : texte sous « Trains prévus » (ex. « 152 liaisons sur 152 »).
+    """
+    actuel = indicateurs_mois(df_selection, mois)
+    if actuel is None:
+        encadre_info("Aucune donnée pour cette sélection ce mois-ci.")
+        return
+
+    m_1, n_1 = mois - pd.DateOffset(months=1), mois - pd.DateOffset(years=1)
+    references = [
+        (f"M-1 · {mois_fr(m_1)}", indicateurs_mois(df_selection, m_1)),
+        (f"N-1 · {mois_fr(n_1)}", indicateurs_mois(df_selection, n_1)),
+    ]
+    details = {
+        "trains_prevus": detail_volume,
+        "taux_regularite": f"{entier(actuel['trains_a_l_heure'])} à l'heure sur {entier(actuel['trains_circules'])} circulés",
+        "taux_retard": f"{entier(actuel['trains_en_retard'])} trains en retard",
+        "taux_annulation": f"{entier(actuel['trains_annules'])} trains annulés",
+    }
+
+    for colonne_page, (libelle, colonne, mode, sens, aide) in zip(st.columns(4), KPIS):
+        valeur = entier(actuel[colonne]) if mode == "pct" else pct(actuel[colonne])
+        lignes_ecart = ""
+        for nom_reference, reference in references:
+            texte, classe = _ecart(actuel, reference, colonne, mode, sens)
+            lignes_ecart += (
+                f'<div class="rf-kpi-ecart"><span class="rf-ref">{nom_reference}</span>'
+                f'<span class="{classe}">{texte}</span></div>'
+            )
+        colonne_page.markdown(
+            f'<div class="rf-kpi" title="{html.escape(aide)}">'
+            f'<div class="rf-kpi-libelle">{libelle}</div>'
+            f'<div class="rf-kpi-valeur">{valeur}</div>'
+            f'<div class="rf-kpi-detail">{details[colonne]}</div>'
+            f'{lignes_ecart}</div>',
+            unsafe_allow_html=True,
+        )
 
 
 # =============================================================================
