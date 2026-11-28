@@ -11,6 +11,8 @@
 # Usage : bash run.sh   ou   ./run.sh
 # =============================================================================
 set -euo pipefail
+# Droits par défaut des fichiers créés (640) et dossiers (750) : moindre privilège
+umask 027
 
 # --- Localisation du projet (aucun chemin en dur) ----------------------------
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
