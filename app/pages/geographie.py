@@ -1,6 +1,5 @@
 """geographie.py — Carte : régions TER et liaisons Intercités / TGV, sur un mois donné."""
-import streamlit as st
+from composants import en_construction, titre_page
 
-st.title("Carte")
-st.caption("Où se trouvent les bonnes et les mauvaises lignes ?")
-st.info("Page en construction.")
+titre_page("Carte", "Où se trouvent les bonnes et les mauvaises lignes ?")
+en_construction()

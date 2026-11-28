@@ -6,10 +6,10 @@ glossaire.py — Glossaire et méthodologie : définitions, calculs, sources, fr
 
 import streamlit as st
 
-from composants import mois_fr
+from composants import mois_fr, titre_page
 from donnees import charger_regularite, disponibilite
 
-st.title("Glossaire et méthodologie")
+titre_page("Glossaire et méthodologie", "Définitions, calculs, sources et fraîcheur des données.")
 st.write(
     "Quels trains et quelles liaisons sont les plus touchés, et pourquoi ? "
     "Ce tableau de bord suit chaque mois la régularité et les annulations des "

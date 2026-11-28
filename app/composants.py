@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from donnees import (
+    CONFIG,
     DIMENSION,
     LIBELLE_DIMENSION,
     agreger,
@@ -24,6 +25,11 @@ from donnees import (
 )
 
 # --- Couleurs -----------------------------------------------------------------
+# --- Palette SNCF (approchée à partir du dégradé du logo) ---------------------
+SNCF_VIOLET = "#82276F"
+SNCF_MAGENTA = "#A8197D"
+SNCF_ROUGE = "#E2231A"
+
 # Palette catégorielle validée pour les daltoniens, utilisée dans un ORDRE FIXE.
 # Slot 1 = ensemble du réseau ; slots 2 à 4 = éléments choisis dans le filtre.
 COULEUR_ENSEMBLE = "#2a78d6"                          # bleu
@@ -58,6 +64,56 @@ def pct(valeur: float) -> str:
 
 def entier(valeur: float) -> str:
     return f"{int(valeur):,}".replace(",", " ")
+
+
+# =============================================================================
+# EN-TÊTE ET PIED DE PAGE (toutes les pages)
+# =============================================================================
+def afficher_en_tete() -> None:
+    """Nom du tableau de bord en haut de chaque page, texte en dégradé SNCF."""
+    st.markdown(
+        f"""<div style="display: inline-block; font-size: 2.2rem; font-weight: 800;
+                        line-height: 1.15; margin-bottom: 0.8rem;
+                        background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
+                        -webkit-background-clip: text; background-clip: text; color: transparent;">
+              Tableau de bord – Régularité trains SNCF
+            </div>""",
+        unsafe_allow_html=True,
+    )
+
+
+def titre_page(titre: str, question: str) -> None:
+    """Titre de la page dans un bandeau en dégradé SNCF, avec la question à laquelle elle répond."""
+    st.markdown(
+        f"""<div style="background: linear-gradient(90deg, {SNCF_VIOLET}, {SNCF_MAGENTA}, {SNCF_ROUGE});
+                        color: white; padding: 0.9rem 1.2rem; border-radius: 0.6rem; margin-bottom: 1rem;">
+              <div style="font-size: 1.8rem; font-weight: 700; line-height: 1.2;">{titre}</div>
+              <div style="font-size: 1rem; opacity: 0.9; margin-top: 0.2rem;">{question}</div>
+            </div>""",
+        unsafe_allow_html=True,
+    )
+
+
+def en_construction() -> None:
+    """Encadré « page en construction », aux couleurs SNCF."""
+    st.markdown(
+        f"""<div style="border-left: 4px solid {SNCF_MAGENTA}; background: #F6F1F5;
+                        padding: 0.8rem 1rem; border-radius: 0.3rem; color: {SNCF_VIOLET};">
+              Page en construction.
+            </div>""",
+        unsafe_allow_html=True,
+    )
+
+
+def afficher_pied_de_page() -> None:
+    """Mention de la source, obligatoire avec la licence ODbL."""
+    st.divider()
+    portail = CONFIG.get("SOURCE_PORTAIL_URL", "https://data.sncf.com")
+    st.caption(
+        f"Source : [SNCF Open Data]({portail}), licence ODbL. "
+        "Projet étudiant réalisé à partir des données ouvertes, sans lien officiel avec la SNCF."
+    )
+
 
 # =============================================================================
 # ÉTAT DES DONNÉES (barre latérale, toutes les pages)

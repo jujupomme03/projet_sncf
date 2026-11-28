@@ -1,6 +1,5 @@
 """tgv_details.py — Détails TGV : causes et durée des retards."""
-import streamlit as st
+from composants import en_construction, titre_page
 
-st.title("Détails TGV")
-st.caption("Pourquoi les TGV sont-ils en retard, et de combien ?")
-st.info("Page en construction.")
+titre_page("Détails TGV", "Pourquoi les TGV sont-ils en retard, et de combien ?")
+en_construction()
