@@ -52,10 +52,13 @@ def charger_regularite() -> pd.DataFrame:
 def donnees_type(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
     """Lignes d'un type de train.
 
-    TER : on garde seulement les lignes rattachées à une région. Les
-    périmètres 2025 (Sud Azur, Loire Océan, Etoile Amiens) sont peut-être
-    déjà inclus dans leur région : les garder risquerait de compter deux
-    fois les mêmes trains.
+    TER : les lots ouverts à la concurrence depuis décembre 2024 (Etoile Amiens,
+    Loire Océan, Sud Azur) sont publiés à part, mais l'étape 2 les rattache à
+    leur région : leurs trains ont été retirés du total régional, donc les
+    additionner ne compte rien en double.
+    Le filtre ci-dessous est un filet de sécurité : un périmètre inconnu de
+    REGIONS_2016 (signalé dans les logs de l'étape 2) est écarté plutôt
+    qu'affiché comme une région vide.
     """
     lignes = df[df["type_train"] == type_train]
     if type_train == "TER":
