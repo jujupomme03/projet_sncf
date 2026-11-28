@@ -1,7 +1,7 @@
 """
-accueil.py — Page d'accueil : question de départ, définitions, fraîcheur des données.
+glossaire.py — Glossaire et méthodologie : définitions, calculs, sources, fraîcheur des données.
 
-Partie Justine : définitions et explications (emplacement prévu plus bas).
+(Contenu repris de l'ancienne page d'accueil, à retravailler.)
 """
 
 import streamlit as st
@@ -9,7 +9,7 @@ import streamlit as st
 from composants import mois_fr
 from donnees import charger_regularite, disponibilite
 
-st.title("Les trains SNCF sont-ils de plus en plus en retard ?")
+st.title("Glossaire et méthodologie")
 st.write(
     "Quels trains et quelles liaisons sont les plus touchés, et pourquoi ? "
     "Ce tableau de bord suit chaque mois la régularité et les annulations des "
