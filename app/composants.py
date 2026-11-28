@@ -25,6 +25,7 @@ from donnees import (
     lisser_12_mois,
     mois_par_defaut,
     par_dimension,
+    repartition_par_entite,
     total,
 )
 
@@ -184,6 +185,22 @@ STYLE = f"""
 .rf-bon {{ color: #1B873F; font-weight: 600; }}
 .rf-mauvais {{ color: {SNCF_ROUGE}; font-weight: 600; }}
 .rf-neutre {{ color: #4A4A4A; font-weight: 600; }}s
+
+/* Cartes de graphiques : même style que les tuiles KPI */
+[class*="st-key-carte-"] {{
+  background: #FFFFFF; border: 1px solid #EADFE7; border-radius: 0.8rem;
+  box-shadow: inset 0 4px 0 0 {SNCF_MAGENTA}, 0 1px 3px rgba(130, 39, 111, 0.06);
+  padding: 1rem 1.1rem 0.5rem; margin-top: 1rem;
+}}
+.rf-graph-titre {{
+  font-family: 'Montserrat', sans-serif; font-size: 0.85rem; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.06em; color: {SNCF_VIOLET};
+}}
+
+/* Espace vertical entre deux blocs (ex. tuiles KPI et graphiques) */
+.rf-espace {{ height: 2.5rem; }}
+
+.rf-graph-note {{ font-size: 0.78rem; color: #7A6A76; margin-top: 0.15rem; }}
 </style>
 """
 
@@ -544,6 +561,90 @@ def afficher_tuiles(df_selection: pd.DataFrame, mois: pd.Timestamp, detail_volum
             f'{lignes_ecart}</div>',
             unsafe_allow_html=True,
         )
+
+# --- Répartition des trains prévus (donut) -----------------------------------
+# Couleurs vérifiées (lisibilité + daltonisme) ; chaque part porte aussi son % écrit.
+COULEURS_DEVENIR = {"À l'heure": "#82276F", "En retard": "#D98CC2", "Annulés": "#B5121B"}
+
+
+def afficher_donut(df_selection: pd.DataFrame, mois: pd.Timestamp) -> None:
+    """Donut : que sont devenus les trains prévus du mois (à l'heure, en retard, annulés) ?"""
+    actuel = indicateurs_mois(df_selection, mois)
+    if actuel is None:
+        return
+    valeurs = [actuel["trains_a_l_heure"], actuel["trains_en_retard"], actuel["trains_annules"]]
+
+    fig = go.Figure(go.Pie(
+        labels=list(COULEURS_DEVENIR), values=valeurs, hole=0.62,
+        sort=False, direction="clockwise", rotation=90,
+        marker=dict(colors=list(COULEURS_DEVENIR.values()), line=dict(color="#FFFFFF", width=2)),
+        texttemplate="%{percent:.1%}", textposition="outside",
+        textfont=dict(size=13, color="#1F1F1F"),
+        hovertemplate="<b>%{label}</b><br>%{value:,.0f} trains<br>%{percent:.1%}<extra></extra>",
+    ))
+    fig.add_annotation(
+        text=f"<b>{entier(actuel['trains_prevus'])}</b><br>trains prévus", showarrow=False,
+        font=dict(size=16, family="Montserrat, sans-serif", color="#1F1F1F"),
+    )
+    fig.update_layout(
+        height=380, margin=dict(l=50, r=50, t=20, b=20), separators=", ",
+        font=dict(family="Montserrat, sans-serif", color="#1F1F1F"),
+        legend=dict(orientation="h", y=-0.08, x=0.5, xanchor="center"),
+    )
+
+    with st.container(key="carte-donut"):
+        st.markdown('<div class="rf-graph-titre">Répartition des trains prévus</div>', unsafe_allow_html=True)
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+def afficher_classement(df_mois: pd.DataFrame, colonne: str, titre: str,
+                        mises_en_avant: list[str] | None = None, max_barres: int | None = None) -> None:
+    """Barres 100 % empilées (à l'heure / en retard / annulés), de la moins à la plus régulière.
+
+    df_mois : lignes du mois à classer. colonne : « region » ou « perimetre » (liaison).
+    mises_en_avant : entités sélectionnées ; les autres sont estompées (None = aucune).
+    max_barres : ne garder que les N moins régulières (None = toutes).
+    """
+    seuil = int(CONFIG.get("CLASSEMENT_VOLUME_MIN", 50))
+    repartition = repartition_par_entite(df_mois, colonne)
+    repartition = repartition[repartition["trains_prevus"] >= seuil]
+    if max_barres:
+        repartition = repartition.head(max_barres)
+
+    with st.container(key="carte-classement"):
+        st.markdown(
+            f'<div class="rf-graph-titre">{titre}</div>'
+            f'<div class="rf-graph-note">Classement sur la part de trains à l\'heure. '
+            f'Seuls les périmètres d\'au moins {seuil} trains prévus dans le mois sont classés.</div>',
+            unsafe_allow_html=True,
+        )
+        if repartition.empty:
+            encadre_info("Aucun périmètre à classer pour cette sélection.")
+            return
+
+        opacite = [1.0 if mises_en_avant is None or entite in mises_en_avant else 0.25
+                   for entite in repartition[colonne]]
+        parts = ["part_a_l_heure", "part_en_retard", "part_annules"]
+        fig = go.Figure()
+        for (nom, couleur), part in zip(COULEURS_DEVENIR.items(), parts):
+            texte = dict(texttemplate="%{x:.1f} %", textposition="inside", insidetextanchor="start",
+                         textfont=dict(color="#FFFFFF", size=12)) if part == "part_a_l_heure" else {}
+            fig.add_trace(go.Bar(
+                y=repartition[colonne], x=repartition[part], name=nom, orientation="h",
+                marker=dict(color=couleur, opacity=opacite, line=dict(color="#FFFFFF", width=2)),
+                customdata=repartition[["trains_prevus"]],
+                hovertemplate=f"<b>%{{y}}</b><br>{nom} : %{{x:.1f}} %"
+                              "<br>%{customdata[0]:,.0f} trains prévus<extra></extra>",
+                **texte,
+            ))
+        fig.update_layout(
+            barmode="stack", bargap=0.35, height=110 + 34 * len(repartition),
+            margin=dict(l=10, r=10, t=40, b=30), separators=", ",
+            font=dict(family="Montserrat, sans-serif", color="#1F1F1F", size=12),
+            legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0),
+            xaxis=dict(range=[0, 100], ticksuffix=" %", showgrid=True, gridcolor="#F1E8EE", zeroline=False),
+            yaxis=dict(autorange="reversed", automargin=True, title=None),
+        )
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
 # =============================================================================

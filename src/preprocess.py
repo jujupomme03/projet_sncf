@@ -18,7 +18,8 @@ les met tous au même format, puis écrit dans data/processed/ :
      region              TER : région actuelle (découpage 2016) ; vide sinon
      gare_depart         Intercités/TGV ; vide pour le TER
      gare_arrivee        Intercités/TGV ; vide pour le TER
-     service_tgv         TGV : "National" ou "International" ; vide sinon
+     service_tgv         TGV : "National"; vide sinon
+                         (liaisons en France uniquement : liaisons internationales retirées)
      trains_prevus       trains programmés
      trains_circules     trains ayant réellement circulé
      trains_annules      trains annulés
@@ -136,6 +137,15 @@ REGIONS_2016 = {
     "Etoile Amiens": "Hauts-de-France",
     "Loire Océan": "Pays de la Loire",
     "Sud Azur": "Provence-Alpes-Côte d'Azur",
+}
+
+# --- Périmètre d'analyse : liaisons en France uniquement ---------------------
+# Gares hors de France, relevées dans les liaisons TGV internationales.
+# Certaines liaisons vers l'étranger sont classées « National » dans les
+# données SNCF (ex. Paris – Barcelone, 12 mois) : on exclut donc par gare,
+# et pas seulement selon le service (National / International).
+GARES_ETRANGERES = {
+    "BARCELONA", "FRANCFORT", "GENEVE", "ITALIE", "LAUSANNE", "MADRID", "STUTTGART", "ZURICH",
 }
 
 # --- Causes de retard TGV : nom brut → nom lisible ---------------------------
@@ -335,6 +345,19 @@ def nettoyer(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
     df[COMPTAGES] = df[COMPTAGES].astype("int64")
     return df
 
+def garder_france(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
+    """Périmètre d'analyse : liaisons Intercités et TGV en France uniquement.
+
+    TGV : service « National » ET aucune gare étrangère. Intercités : aucune gare
+    étrangère (filet de sécurité : ils sont aujourd'hui tous en France).
+    """
+    if type_train == "TER":
+        return df
+    a_retirer = df["gare_depart"].isin(GARES_ETRANGERES) | df["gare_arrivee"].isin(GARES_ETRANGERES)
+    if type_train == "TGV":
+        a_retirer |= df["service_tgv"] != "National"
+    return retirer(df, a_retirer, "liaisons internationales (hors périmètre France)", type_train)
+
 
 # =============================================================================
 # 4. INDICATEURS
@@ -393,6 +416,11 @@ def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
         "trains_en_retard": brut["nb_train_retard_arrivee"],
         **{nouveau: brut[ancien] for ancien, nouveau in CAUSES_TGV.items()},
     })
+    international = (
+        (df["service_tgv"] != "National")
+        | df["gare_depart"].isin(GARES_ETRANGERES) | df["gare_arrivee"].isin(GARES_ETRANGERES)
+    )
+    df = retirer(df, international, "liaisons internationales (hors périmètre France)", "TGV causes")
     sans_cause = df[list(CAUSES_TGV.values())].sum(axis=1) == 0
     a_retirer = df["date"].isna() | (df["trains_en_retard"] <= 0) | sans_cause
     df = retirer(df, a_retirer, "aucun retard ou causes non renseignées", "TGV causes")
@@ -457,9 +485,12 @@ def verifier(df: pd.DataFrame) -> None:
     types_absents = set(FICHIERS_BRUTS) - set(df["type_train"])
     if types_absents:
         erreurs.append(f"type(s) de train absent(s) : {', '.join(sorted(types_absents))}")
+    gares = set(df["gare_depart"].dropna()) | set(df["gare_arrivee"].dropna())
+    if gares & GARES_ETRANGERES:
+        erreurs.append(f"gare(s) étrangère(s) restante(s) : {', '.join(sorted(gares & GARES_ETRANGERES))}")
     if erreurs:
         raise ErreurPretraitement("contrôles finaux en échec : " + " ; ".join(erreurs))
-    log_info("Contrôles finaux OK (pas de doublon, taux entre 0 et 100, 3 types de train)")
+    log_info("Contrôles finaux OK (pas de doublon, taux entre 0 et 100, 3 types de train, aucune gare étrangère)")
 
 
 def sauvegarder(df: pd.DataFrame, nom_fichier: str) -> None:
@@ -491,7 +522,8 @@ def main() -> None:
     mise_au_format = {"TER": format_ter, "Intercités": format_intercites, "TGV": format_tgv}
     morceaux = []
     for type_train, fonction in mise_au_format.items():
-        propre = nettoyer(fonction(bruts[type_train]), type_train)
+        # Format commun → nettoyage → périmètre France (liaisons internationales retirées)
+        propre = garder_france(nettoyer(fonction(bruts[type_train]), type_train), type_train)
         log_info(
             f"{type_train} : {len(propre)} lignes propres, "
             f"de {propre['date'].min():%Y-%m} à {propre['date'].max():%Y-%m}"

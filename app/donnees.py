@@ -84,10 +84,15 @@ def donnees_type(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
     Le filtre ci-dessous est un filet de sécurité : un périmètre inconnu de
     REGIONS_2016 (signalé dans les logs de l'étape 2) est écarté plutôt
     qu'affiché comme une région vide.
+
+    TGV : liaisons nationales uniquement (choix d'analyse : les liaisons
+    internationales ont des gares hors de France et un fonctionnement à part).
     """
     lignes = df[df["type_train"] == type_train]
     if type_train == "TER":
         lignes = lignes[lignes["region"].notna()]
+    if type_train == "TGV":
+        lignes = lignes[lignes["service_tgv"] == "National"]
     return lignes
 
 
@@ -213,3 +218,19 @@ def indicateurs_mois(df: pd.DataFrame, mois: pd.Timestamp) -> pd.Series | None:
     resultat["trains_a_l_heure"] = resultat["trains_circules"] - resultat["trains_en_retard"]
     resultat["taux_retard"] = resultat["trains_en_retard"] / resultat["trains_prevus"] * 100
     return resultat
+
+def repartition_par_entite(df_mois: pd.DataFrame, colonne_entite: str) -> pd.DataFrame:
+    """Sur un mois, par région ou liaison : part des trains à l'heure, en retard et annulés (en %).
+
+    Les comptages sont additionnés, puis les parts sont calculées sur la somme
+    des trois devenirs possibles (à l'heure + en retard + annulés = 100 %).
+    Trié de la part à l'heure la plus faible à la plus forte.
+    """
+    agrege = df_mois.groupby(colonne_entite, as_index=False)[COMPTAGES].sum()
+    a_l_heure = agrege["trains_circules"] - agrege["trains_en_retard"]
+    base = a_l_heure + agrege["trains_en_retard"] + agrege["trains_annules"]
+    return agrege.assign(
+        part_a_l_heure=a_l_heure / base * 100,
+        part_en_retard=agrege["trains_en_retard"] / base * 100,
+        part_annules=agrege["trains_annules"] / base * 100,
+    ).sort_values("part_a_l_heure")
