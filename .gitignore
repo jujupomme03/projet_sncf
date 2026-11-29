@@ -14,4 +14,4 @@ logs/*
 !logs/.gitkeep
 
 # Secrets
-.env
+.env.streamlit/secrets.toml
