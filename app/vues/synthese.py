@@ -2,8 +2,8 @@
 import streamlit as st
 
 from composants import (
-    afficher_classement, afficher_donut, afficher_tuiles, choix_vue, encadre_info, filtre_coches,
-    filtre_mois, filtres_gares, mois_fr, titre_page,
+    afficher_classement, afficher_donut, afficher_tuiles, alerte_donnees_absentes, choix_vue,
+    filtre_coches, filtre_mois, filtres_gares, titre_page,
 )
 from donnees import charger_regularite, donnees_type
 
@@ -24,10 +24,7 @@ if vue == "Grandes lignes":
     df_service = donnees_type(df, service)
     gl_mois = df_service[df_service["date"] == mois]
     if gl_mois.empty:
-        encadre_info(
-            f"Aucune donnée {service} pour {mois_fr(mois)}. "
-            f"Les dernières données publiées concernent {mois_fr(df_service['date'].max())}."
-        )
+        alerte_donnees_absentes(service, mois, df_service)
     else:
         selection = filtres_gares(gl_mois, cle=f"synthese_{service}", col_depart=col_2, col_arrivee=col_3)
         # Mêmes liaisons pour M-1 et N-1 : comparaison à périmètre constant

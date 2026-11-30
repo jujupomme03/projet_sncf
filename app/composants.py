@@ -60,10 +60,11 @@ STYLE = f"""
 }}
 .rf-titre {{ font-family: 'Montserrat', sans-serif; font-size: 1.9rem; font-weight: 700; line-height: 1.2; }}
 
-/* Libellés des filtres : petites majuscules espacées, en violet */
+/* Libellés des filtres : petites majuscules espacées, en violet, toujours sur une ligne */
 .rf-label, [data-testid="stWidgetLabel"] p {{
   font-family: 'Montserrat', sans-serif; font-size: 0.78rem !important; font-weight: 600;
   text-transform: uppercase; letter-spacing: 0.06em; color: {SNCF_VIOLET}; margin-bottom: 0.25rem;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }}
 
 /* Sélecteur de vue (Grandes lignes | TER) : grandes zones sans cadre, trait entre les deux */
@@ -201,6 +202,12 @@ STYLE = f"""
 .rf-espace {{ height: 2.5rem; }}
 
 .rf-graph-note {{ font-size: 0.78rem; color: #7A6A76; margin-top: 0.15rem; }}
+
+/* Alerte d'alimentation des données */
+.rf-alerte {{
+  border-left: 4px solid {SNCF_ROUGE}; background: #FDEDEC; color: #8A1A14;
+  padding: 0.8rem 1rem; border-radius: 0.3rem; margin: 0 0 1rem;
+}}
 </style>
 """
 
@@ -369,6 +376,35 @@ def afficher_etat_sidebar() -> None:
     )
 
 
+def alerte_donnees_absentes(service: str, mois: pd.Timestamp, df_service: pd.DataFrame) -> None:
+    """Message quand un service n'a aucune donnée pour le mois choisi.
+
+    Rouge si le mois est postérieur aux dernières données ET que le flux est en
+    retard ou interrompu (avec mention du ticket s'il est interrompu).
+    Violet si le mois est antérieur au début des données.
+    """
+    premier, dernier = df_service["date"].min(), df_service["date"].max()
+    if mois < premier:
+        encadre_info(f"Aucune donnée {service} pour {mois_fr(mois)} : "
+                     f"les données commencent en {mois_fr(premier)}.")
+        return
+
+    etat = etat_alimentation()
+    statut = etat.loc[service, "statut"] if etat is not None and service in etat.index else "À jour"
+    if statut == "À jour":
+        encadre_info(f"Aucune donnée {service} pour {mois_fr(mois)}. "
+                     f"Les dernières données publiées concernent {mois_fr(dernier)}.")
+        return
+
+    texte = (
+        f"<b>{service} : aucune donnée pour {mois_fr(mois)}.</b> "
+        f"Données non alimentées depuis {mois_fr(dernier)} ({etat.loc[service, 'decalage_mois']} mois de décalage)."
+    )
+    if statut == "Interrompu":
+        texte += " Un ticket a été ouvert auprès de l'équipe Data Engineering."
+    st.markdown(f'<div class="rf-alerte">{texte}</div>', unsafe_allow_html=True)
+
+
 # =============================================================================
 # FILTRES
 # =============================================================================
@@ -382,6 +418,21 @@ def filtre_mois(df: pd.DataFrame) -> pd.Timestamp:
         format_func=mois_fr, key="mois_rapport",
     )
     return pd.Timestamp(choix)
+
+def filtre_periode(df: pd.DataFrame, fin_defaut: pd.Timestamp, cle: str,
+                   nb_mois: int = 12) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Curseur « de… à… » entre le premier et le dernier mois disponibles de df.
+
+    Par défaut : les nb_mois derniers mois jusqu'à fin_defaut (le mois du rapport),
+    ramené au dernier mois disponible si le service s'arrête avant.
+    """
+    mois = sorted(pd.to_datetime(df["date"].unique()))
+    fin = max((m for m in mois if m <= fin_defaut), default=mois[-1])
+    debut = min(m for m in mois if m >= fin - pd.DateOffset(months=nb_mois - 1))
+    debut, fin = st.select_slider(
+        "Période", options=mois, value=(debut, fin), format_func=mois_fr, key=cle,
+    )
+    return pd.Timestamp(debut), pd.Timestamp(fin)
 
 
 def choix_vue(options: list[str], cle: str) -> str:
@@ -645,6 +696,57 @@ def afficher_classement(df_mois: pd.DataFrame, colonne: str, titre: str,
             yaxis=dict(autorange="reversed", automargin=True, title=None),
         )
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+
+
+# =============================================================================
+# TABLEAU DE DONNÉES (page Données)
+# =============================================================================
+
+COLONNES_TABLEAU = {
+    "gare_depart": "Gare de départ", "gare_arrivee": "Gare d'arrivée", "region": "Région",
+    "trains_prevus": "Trains prévus", "trains_circules": "Trains circulés", "trains_a_l_heure": "Trains à l'heure",
+    "taux_regularite": "Régularité (%)", "trains_en_retard": "Trains en retard", "taux_retard": "En retard (%)",
+    "trains_annules": "Trains annulés", "taux_annulation": "Annulés (%)",
+}
+
+
+def preparer_tableau(lignes: pd.DataFrame, service: str) -> pd.DataFrame:
+    """Une ligne par liaison (ou région) : trains ADDITIONNÉS sur la période, taux recalculés.
+
+    Trié de la régularité la plus faible à la plus forte (les liaisons à problème en haut).
+    """
+    lieux = ["region"] if service == "TER" else ["gare_depart", "gare_arrivee"]
+    tableau = agreger(lignes, lieux)   # somme des comptages, puis taux recalculés
+    tableau = tableau.assign(
+        trains_a_l_heure=tableau["trains_circules"] - tableau["trains_en_retard"],
+        taux_retard=tableau["trains_en_retard"] / tableau["trains_prevus"] * 100,
+    )
+    colonnes = [*lieux, "trains_prevus", "trains_circules", "trains_a_l_heure", "taux_regularite",
+                "trains_en_retard", "taux_retard", "trains_annules", "taux_annulation"]
+    return tableau.sort_values("taux_regularite")[colonnes].round(1).rename(columns=COLONNES_TABLEAU)
+
+
+def afficher_tableau(lignes: pd.DataFrame, service: str, nb_total: int) -> None:
+    """Tableau agrégé sur la période, dans une carte : nombres à la française, tri au clic."""
+    with st.container(key="carte-tableau"):
+        if lignes.empty:
+            encadre_info("Aucune ligne pour cette sélection.")
+            return
+        tableau = preparer_tableau(lignes, service)
+        unite = "régions" if service == "TER" else "liaisons"
+        st.markdown(
+            f'<div class="rf-graph-titre">{entier(len(tableau))} {unite} sur {entier(nb_total)}</div>'
+            '<div class="rf-graph-note">Trains additionnés sur la période, taux recalculés. '
+            'Régularité la plus faible en haut ; cliquer sur un en-tête de colonne pour trier.</div>',
+            unsafe_allow_html=True,
+        )
+        config = {
+            nom: st.column_config.NumberColumn(format="localized")
+            for nom in tableau.columns if pd.api.types.is_numeric_dtype(tableau[nom])
+        }
+        st.dataframe(tableau, hide_index=True, width="stretch", height=520, column_config=config)
+
 
 
 # =============================================================================
