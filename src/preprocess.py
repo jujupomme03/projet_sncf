@@ -33,8 +33,10 @@ les met tous au même format, puis écrit dans data/processed/ :
                          comparé aux autres mois du MÊME type de train (centiles 10, 35, 65, 90) :
                          10 % des mois les pires / 25 % / 30 % / 25 % / 10 % des mois les meilleurs
 
-2. tgv_causes_retards.csv
-   Répartition (en %) des causes de retard des TGV, par mois et par liaison.
+2. tgv_retards.csv
+   TGV, par liaison et par mois : nombre de trains en retard, retards de plus de
+   15 / 30 / 60 min, retard moyen des trains en retard (min), et répartition (en %)
+   des causes des retards de plus de 15 min (à pondérer par retards_sup_15).
 
 3. etat_alimentation.csv
    Une ligne par type de train : premier et dernier mois disponibles,
@@ -157,6 +159,15 @@ CAUSES_TGV = {
     "prct_cause_materiel_roulant": "cause_materiel_roulant",
     "prct_cause_gestion_gare": "cause_gestion_gare",
     "prct_cause_prise_en_charge_voyageurs": "cause_prise_en_charge_voyageurs",
+}
+
+# --- Durée des retards TGV : nom brut → nom lisible ---------------------------
+COLONNES_RETARDS_TGV = {
+    "nb_train_retard_arrivee": "trains_en_retard",
+    "nb_train_retard_sup_15": "retards_sup_15",
+    "nb_train_retard_sup_30": "retards_sup_30",
+    "nb_train_retard_sup_60": "retards_sup_60",
+    "retard_moyen_arrivee": "retard_moyen_min",
 }
 
 # --- Mois : numéro → nom, et numéro → saison ---------------------------------
@@ -426,25 +437,56 @@ def ajouter_categorie_fiabilite(df: pd.DataFrame) -> pd.DataFrame:
     return df.assign(categorie_fiabilite=categories)
 
 
-def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
-    """Table des causes de retard TGV (en % des trains en retard)."""
+def preparer_retards_tgv(brut: pd.DataFrame) -> pd.DataFrame:
+    """Table des retards TGV par liaison et par mois : durée des retards et causes.
+
+    - retards_sup_15 / _30 / _60 : trains arrivés avec plus de 15 / 30 / 60 min de retard
+    - retard_moyen_min : retard moyen à l'arrivée des trains en retard (minutes)
+    - cause_* : répartition (en %) des causes des retards de PLUS DE 15 MIN
+      (vérifié dans les données : une liaison-mois sans retard > 15 min n'a, dans
+      la très grande majorité des cas, aucune cause renseignée). Vides si non
+      renseignées. Pour les additionner, pondérer par retards_sup_15.
+    Durées incohérentes (ex. plus de retards > 60 min que > 30 min, erreur de la
+    source sur quelques centaines de lignes) : seules les colonnes de durée sont
+    mises à vide ; la ligne reste utilisée pour le nombre de retards et le retard moyen.
+    """
     df = pd.DataFrame({
         "date": pd.to_datetime(brut["date"], format="%Y-%m", errors="coerce"),
         "service_tgv": brut["service"],
         "gare_depart": brut["gare_depart"],
         "gare_arrivee": brut["gare_arrivee"],
-        "trains_en_retard": brut["nb_train_retard_arrivee"],
+        **{nouveau: brut[ancien] for ancien, nouveau in COLONNES_RETARDS_TGV.items()},
         **{nouveau: brut[ancien] for ancien, nouveau in CAUSES_TGV.items()},
     })
     international = (
         (df["service_tgv"] != "National")
         | df["gare_depart"].isin(GARES_ETRANGERES) | df["gare_arrivee"].isin(GARES_ETRANGERES)
     )
-    df = retirer(df, international, "liaisons internationales (hors périmètre France)", "TGV causes")
-    sans_cause = df[list(CAUSES_TGV.values())].sum(axis=1) == 0
-    a_retirer = df["date"].isna() | (df["trains_en_retard"] <= 0) | sans_cause
-    df = retirer(df, a_retirer, "aucun retard ou causes non renseignées", "TGV causes")
-    return df.sort_values(["gare_depart", "gare_arrivee", "service_tgv", "date"])
+    df = retirer(df, international, "liaisons internationales (hors périmètre France)", "TGV retards")
+    df = retirer(df, df["date"].isna() | (df["trains_en_retard"].fillna(0) <= 0),
+                 "date illisible ou aucun train en retard", "TGV retards")
+
+    # Durées incohérentes : on vide le détail des durées, on garde la ligne
+    durees = ["retards_sup_15", "retards_sup_30", "retards_sup_60"]
+    incoherent = (
+        (df["retards_sup_60"] > df["retards_sup_30"])
+        | (df["retards_sup_30"] > df["retards_sup_15"])
+        | (df["retards_sup_15"] > df["trains_en_retard"])
+    )
+    df.loc[incoherent, durees] = float("nan")
+    if incoherent.any():
+        log_warn(f"TGV retards : durées incohérentes sur {int(incoherent.sum())} ligne(s) "
+                 "(ex. plus de retards > 60 min que > 30 min) : détail des durées mis à vide")
+
+    # Causes toutes à 0 = non renseignées : vides (la ligne reste utile pour le reste)
+    causes = list(CAUSES_TGV.values())
+    sans_cause = df[causes].fillna(0).sum(axis=1) == 0
+    df.loc[sans_cause, causes] = float("nan")
+    if sans_cause.any():
+        log_info(f"TGV retards : causes non renseignées sur {int(sans_cause.sum())} ligne(s), "
+                 "gardées pour la durée des retards")
+    return df.drop(columns="service_tgv").sort_values(["gare_depart", "gare_arrivee", "date"])
+
 
 def lire_date_maj_sncf(fichier_brut: str) -> pd.Timestamp | None:
     """Date de dernière modification du jeu par la SNCF (métadonnées de l'étape 1).
@@ -557,7 +599,7 @@ def main() -> None:
     verifier(regularite)
 
     sauvegarder(regularite[COLONNES_SORTIE], "regularite_mensuelle.csv")
-    sauvegarder(preparer_causes_tgv(bruts["TGV"]), "tgv_causes_retards.csv")
+    sauvegarder(preparer_retards_tgv(bruts["TGV"]), "tgv_retards.csv")
     sauvegarder(preparer_etat_alimentation(regularite), "etat_alimentation.csv")
 
     log_step("PRÉTRAITEMENT TERMINÉ AVEC SUCCÈS")
