@@ -208,6 +208,18 @@ STYLE = f"""
   border-left: 4px solid {SNCF_ROUGE}; background: #FDEDEC; color: #8A1A14;
   padding: 0.8rem 1rem; border-radius: 0.3rem; margin: 0 0 1rem;
 }}
+
+/* Boutons « pilules » (choix de l'indicateur) */
+[class*="st-key-onglets-"] button {{
+  border: none !important; border-radius: 2rem !important; background: #F6F1F5 !important; min-height: 2.4rem;
+}}
+[class*="st-key-onglets-"] button p {{
+  font-family: 'Montserrat', sans-serif; font-size: 0.9rem !important; font-weight: 600; color: {SNCF_VIOLET};
+}}
+[class*="st-key-onglets-"] button[kind="primary"],
+[class*="st-key-onglets-"] [data-testid="stBaseButton-primary"] {{ background: {SNCF_MAGENTA} !important; }}
+[class*="st-key-onglets-"] button[kind="primary"] p,
+[class*="st-key-onglets-"] [data-testid="stBaseButton-primary"] p {{ color: #FFFFFF; }}
 </style>
 """
 
@@ -420,15 +432,18 @@ def filtre_mois(df: pd.DataFrame) -> pd.Timestamp:
     return pd.Timestamp(choix)
 
 def filtre_periode(df: pd.DataFrame, fin_defaut: pd.Timestamp, cle: str,
-                   nb_mois: int = 12) -> tuple[pd.Timestamp, pd.Timestamp]:
+                   nb_mois: int | None = 12) -> tuple[pd.Timestamp, pd.Timestamp]:
     """Curseur « de… à… » entre le premier et le dernier mois disponibles de df.
 
-    Par défaut : les nb_mois derniers mois jusqu'à fin_defaut (le mois du rapport),
-    ramené au dernier mois disponible si le service s'arrête avant.
+    Par défaut : les nb_mois derniers mois jusqu'à fin_defaut, ramené au dernier
+    mois disponible si le service s'arrête avant. nb_mois=None : tout l'historique.
     """
     mois = sorted(pd.to_datetime(df["date"].unique()))
     fin = max((m for m in mois if m <= fin_defaut), default=mois[-1])
-    debut = min(m for m in mois if m >= fin - pd.DateOffset(months=nb_mois - 1))
+    if nb_mois is None:
+        debut = mois[0]
+    else:
+        debut = min(m for m in mois if m >= fin - pd.DateOffset(months=nb_mois - 1))
     debut, fin = st.select_slider(
         "Période", options=mois, value=(debut, fin), format_func=mois_fr, key=cle,
     )
@@ -452,6 +467,30 @@ def choix_vue(options: list[str], cle: str) -> str:
     zone, _ = st.columns([2, 1])
     with zone, st.container(key=f"vue-{cle}"):
         for colonne, option in zip(st.columns([len(o) + 8 for o in options]), options):
+            with colonne:
+                st.button(
+                    option, key=f"{cle}__{option}", width="stretch",
+                    type="primary" if st.session_state[cle] == option else "secondary",
+                    on_click=choisir, args=(option,),
+                )
+    return st.session_state[cle]
+
+
+def choix_onglets(libelle: str, options: list[str], cle: str) -> str:
+    """Petits boutons « pilules » pour choisir une option (ex. l'indicateur affiché).
+
+    Option active en magenta. Le choix est enregistré par un callback (on_click),
+    exécuté avant l'affichage : la page n'est dessinée qu'une fois par clic.
+    """
+    st.session_state.setdefault(cle, options[0])
+
+    def choisir(option: str) -> None:
+        st.session_state[cle] = option
+
+    st.markdown(f'<p class="rf-label">{libelle}</p>', unsafe_allow_html=True)
+    zone, _ = st.columns([1, 1])
+    with zone, st.container(key=f"onglets-{cle}"):
+        for colonne, option in zip(st.columns(len(options)), options):
             with colonne:
                 st.button(
                     option, key=f"{cle}__{option}", width="stretch",
@@ -698,7 +737,131 @@ def afficher_classement(df_mois: pd.DataFrame, colonne: str, titre: str,
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
+# =============================================================================
+# DYNAMIQUE (tendance et saisonnalité)
+# =============================================================================
 
+# Indicateur affiché : (colonne, définition)
+INDICATEURS_DYNAMIQUE = {
+    "Régularité": ("taux_regularite", "Part des trains arrivés à l'heure parmi ceux qui ont circulé"),
+    "En retard": ("taux_retard", "Part des trains prévus arrivés en retard"),
+    "Annulés": ("taux_annulation", "Part des trains prévus qui ont été annulés"),
+}
+
+
+def afficher_tendance(df_selection: pd.DataFrame, debut: pd.Timestamp, fin: pd.Timestamp, indicateur: str) -> None:
+    """Courbe mensuelle (fine) + tendance lissée sur 12 mois (épaisse), sur la période choisie.
+
+    Le lissage est calculé sur tout l'historique de la sélection, puis coupé à la période :
+    chaque mois tient compte des 11 mois qui le précèdent, même s'ils sont avant la période.
+    """
+    colonne, definition = INDICATEURS_DYNAMIQUE[indicateur]
+    with st.container(key="carte-tendance"):
+        st.markdown(
+            f'<div class="rf-graph-titre">Tendance : {indicateur.lower()}</div>'
+            f'<div class="rf-graph-note">{definition}. Courbe fine : valeur de chaque mois. '
+            'Courbe épaisse : cumul glissant sur 12 mois, qui gomme l\'effet des saisons.</div>',
+            unsafe_allow_html=True,
+        )
+        if df_selection.empty:
+            encadre_info("Aucune donnée pour cette sélection.")
+            return
+
+        mensuel = agreger(df_selection, ["date"]).sort_values("date")
+        lisse = lisser_12_mois(mensuel)
+        mensuel = mensuel[mensuel["date"].between(debut, fin)]
+        lisse = lisse[lisse["date"].between(debut, fin)].dropna(subset=[colonne])
+
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=mensuel["date"], y=mensuel[colonne], name="Valeur mensuelle", mode="lines",
+            line=dict(color="#D3A9C8", width=1.5), hovertemplate="%{y:.1f} %<extra>Mensuel</extra>",
+        ))
+        fig.add_trace(go.Scatter(
+            x=lisse["date"], y=lisse[colonne], name="Tendance (lissée sur 12 mois)", mode="lines",
+            line=dict(color=SNCF_VIOLET, width=3), hovertemplate="%{y:.1f} %<extra>Lissé 12 mois</extra>",
+        ))
+
+        # Repère : 1er confinement (mars à mai 2020), s'il est dans la période
+        covid_debut, covid_fin = pd.Timestamp("2020-03-01"), pd.Timestamp("2020-05-31")
+        if debut <= covid_fin and fin >= covid_debut:
+            fig.add_vrect(
+                x0=max(debut, covid_debut), x1=min(fin, covid_fin), fillcolor=GRIS_ANNOTATION,
+                line_width=0, annotation_text="1er confinement", annotation_position="top left",
+            )
+
+        fig.update_layout(
+            height=420, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10), separators=", ",
+            font=dict(family="Montserrat, sans-serif", color="#1F1F1F", size=12),
+            legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0),
+            yaxis=dict(ticksuffix=" %", gridcolor="#F1E8EE", zeroline=False),
+            xaxis=dict(showgrid=False, hoverformat="%m/%Y"),
+        )
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+
+def _degrade(couleur_debut: str, couleur_fin: str, nombre: int) -> list[str]:
+    """Nombre couleurs régulièrement espacées entre deux couleurs hexadécimales (du clair au foncé)."""
+    if nombre == 1:
+        return [couleur_fin]
+    debut = [int(couleur_debut[i:i + 2], 16) for i in (1, 3, 5)]
+    fin = [int(couleur_fin[i:i + 2], 16) for i in (1, 3, 5)]
+    return [
+        "#" + "".join(f"{round(debut[k] + (fin[k] - debut[k]) * i / (nombre - 1)):02X}" for k in range(3))
+        for i in range(nombre)
+    ]
+
+
+def afficher_saisonnalite(df_selection: pd.DataFrame, debut: pd.Timestamp, fin: pd.Timestamp, indicateur: str) -> None:
+    """Une courbe par année (axe janv. → déc.), en dégradé de violet : plus foncé = plus récent.
+
+    L'année la plus récente de la période est en trait épais, avec son nom en bout de courbe.
+    """
+    colonne, definition = INDICATEURS_DYNAMIQUE[indicateur]
+    with st.container(key="carte-saisonnalite"):
+        st.markdown(
+            f'<div class="rf-graph-titre">Saisonnalité : {indicateur.lower()} mois par mois</div>'
+            '<div class="rf-graph-note">Une courbe par année : plus elle est foncée, plus elle est récente. '
+            'Cliquer sur une année dans la légende pour la masquer.</div>',
+            unsafe_allow_html=True,
+        )
+        periode = df_selection[df_selection["date"].between(debut, fin)]
+        if periode.empty:
+            encadre_info("Aucune donnée pour cette sélection.")
+            return
+
+        mensuel = agreger(periode, ["annee", "mois"])   # comptages additionnés, taux recalculés
+        annees = sorted(mensuel["annee"].unique())
+        couleurs = _degrade("#DDB9D2", "#4F1643", len(annees))
+
+        fig = go.Figure()
+        for annee, couleur in zip(annees, couleurs):
+            serie = mensuel[mensuel["annee"] == annee].sort_values("mois")
+            recente = annee == annees[-1]
+            fig.add_trace(go.Scatter(
+                x=serie["mois"], y=serie[colonne], name=str(annee),
+                mode="lines+markers" if recente else "lines",
+                line=dict(color=couleur, width=3.5 if recente else 1.8), marker=dict(size=8),
+                hovertemplate=f"{annee} · %{{y:.1f}} %<extra></extra>",
+            ))
+
+        # Nom de l'année la plus récente en bout de courbe
+        derniere = mensuel[mensuel["annee"] == annees[-1]].sort_values("mois").iloc[-1]
+        fig.add_annotation(
+            x=derniere["mois"], y=derniere[colonne], text=f"<b>{annees[-1]}</b>",
+            xanchor="left", xshift=8, showarrow=False, font=dict(color="#1F1F1F", size=12),
+        )
+        fig.update_layout(
+            height=440, hovermode="closest", margin=dict(l=10, r=10, t=30, b=10), separators=", ",
+            font=dict(family="Montserrat, sans-serif", color="#1F1F1F", size=12),
+            legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0, traceorder="reversed"),
+            xaxis=dict(tickmode="array", tickvals=list(range(1, 13)), ticktext=MOIS_FR,
+                       showgrid=False, range=[0.7, 12.6]),
+            yaxis=dict(ticksuffix=" %", gridcolor="#F1E8EE", zeroline=False),
+        )
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+        
 # =============================================================================
 # TABLEAU DE DONNÉES (page Données)
 # =============================================================================

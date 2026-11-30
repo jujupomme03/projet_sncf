@@ -119,11 +119,15 @@ def par_dimension(df_type: pd.DataFrame, type_train: str) -> pd.DataFrame:
 # =============================================================================
 
 def ajouter_taux(df: pd.DataFrame) -> pd.DataFrame:
-    """Recalcule les taux à partir des comptages (mêmes formules que l'étape 2)."""
+    """Recalcule les taux à partir des comptages (mêmes formules que l'étape 2).
+
+    taux_retard : part des trains PRÉVUS arrivés en retard (comme la tuile « En retard »).
+    """
     circules = df["trains_circules"]
     return df.assign(
         taux_regularite=((circules - df["trains_en_retard"]) / circules * 100).where(circules > 0),
         taux_annulation=df["trains_annules"] / df["trains_prevus"] * 100,
+        taux_retard=df["trains_en_retard"] / df["trains_prevus"] * 100,
     )
 
 
