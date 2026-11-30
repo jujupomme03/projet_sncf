@@ -14,8 +14,9 @@ les met tous au même format, puis écrit dans data/processed/ :
      nom_mois            nom du mois (Janvier à Décembre)
      saison              Hiver, Printemps, Été ou Automne
      type_train          "TER", "Intercités" ou "TGV"
-     perimetre           TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
-     region              TER : région actuelle (découpage 2016) ; vide sinon
+     perimetre           TER : région actuelle ; Intercités/TGV : "DÉPART → ARRIVÉE"
+     region              TER : région actuelle (découpage 2016 : anciennes régions et lots
+                         ouverts à la concurrence additionnés) ; vide sinon
      gare_depart         Intercités/TGV ; vide pour le TER
      gare_arrivee        Intercités/TGV ; vide pour le TER
      service_tgv         TGV : "National"; vide sinon
@@ -240,25 +241,44 @@ def charger(type_train: str) -> pd.DataFrame:
 # =============================================================================
 
 def format_ter(brut: pd.DataFrame) -> pd.DataFrame:
-    """TER : une ligne par région et par mois."""
+    """TER : une ligne par RÉGION ACTUELLE (découpage 2016) et par mois.
+
+    Les anciennes régions (avant 2016) et les lots ouverts à la concurrence
+    (Etoile Amiens…) sont additionnés dans leur région actuelle, comme si le
+    découpage 2016 avait toujours existé.
+    Si un des périmètres d'une région n'a pas de comptage un mois donné
+    (ex. Lorraine 2013), toute la région est mise à vide ce mois-là, puis
+    retirée au nettoyage : un total incomplet serait trompeur.
+    """
     df = pd.DataFrame({
         "date": brut["date"],
-        "type_train": "TER",
         "perimetre": brut["region"],
         "region": brut["region"].map(REGIONS_2016),
-        "gare_depart": None,
-        "gare_arrivee": None,
-        "service_tgv": None,
-        "trains_prevus": brut["nombre_de_trains_programmes"],
-        "trains_circules": brut["nombre_de_trains_ayant_circule"],
-        "trains_annules": brut["nombre_de_trains_annules"],
-        "trains_en_retard": brut["nombre_de_trains_en_retard_a_l_arrivee"],
+        **{
+            "trains_prevus": brut["nombre_de_trains_programmes"],
+            "trains_circules": brut["nombre_de_trains_ayant_circule"],
+            "trains_annules": brut["nombre_de_trains_annules"],
+            "trains_en_retard": brut["nombre_de_trains_en_retard_a_l_arrivee"],
+        },
     })
     # Signale les noms de région absents de la table REGIONS_2016
     sans_region = sorted(df.loc[df["region"].isna(), "perimetre"].dropna().unique())
     if sans_region:
         log_warn(f"TER : périmètres sans région attribuée : {', '.join(sans_region)}")
-    return df
+
+    # Regroupement par région actuelle (un périmètre inconnu garde son propre nom)
+    df = df.assign(perimetre=df["region"].fillna(df["perimetre"]))
+
+    def sommer(serie: pd.Series) -> float:
+        """Somme, ou vide si une seule valeur manque (total incomplet = inutilisable)."""
+        return serie.sum(min_count=len(serie))
+
+    regroupe = df.groupby(["date", "perimetre"], as_index=False).agg(
+        region=("region", "first"),
+        **{colonne: (colonne, sommer) for colonne in COMPTAGES},
+    )
+    log_info(f"TER : {len(df)} lignes publiées regroupées en {len(regroupe)} lignes région × mois (découpage 2016)")
+    return regroupe.assign(type_train="TER", gare_depart=None, gare_arrivee=None, service_tgv=None)
 
 
 def format_intercites(brut: pd.DataFrame) -> pd.DataFrame:
