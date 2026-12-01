@@ -22,9 +22,12 @@ from donnees import (
     donnees_type,
     etat_alimentation,
     indicateurs_mois,
+    indicateurs_retards_mois,
     lisser_12_mois,
     mois_par_defaut,
     par_dimension,
+    repartition_causes,
+    repartition_durees,
     repartition_par_entite,
     total,
 )
@@ -595,14 +598,18 @@ KPIS = [
 
 
 def _ecart(actuel: pd.Series, reference: pd.Series | None, colonne: str, mode: str, sens: int) -> tuple[str, str]:
-    """Texte de l'écart (« ▲ +0,8 pt ») et classe CSS de sa couleur (bon / mauvais / neutre)."""
+    """Texte de l'écart (« ▲ +0,8 pt ») et classe CSS de sa couleur (bon / mauvais / neutre).
+
+    mode : "pt" (écart en points), "pct" (écart relatif en %), "min" (écart en minutes).
+    """
     if reference is None or pd.isna(reference[colonne]) or pd.isna(actuel[colonne]) or reference[colonne] == 0:
         return "non disponible", "rf-neutre"
     ecart = actuel[colonne] - reference[colonne]
     if mode == "pct":
         ecart = ecart / reference[colonne] * 100
     ecart = round(ecart, 1)
-    texte = (f"{ecart:+.1f} pt" if mode == "pt" else f"{ecart:+.1f} %").replace(".", ",")
+    unite = {"pt": "pt", "pct": "%", "min": "min"}[mode]
+    texte = f"{ecart:+.1f} {unite}".replace(".", ",")
     fleche = "▲" if ecart > 0 else "▼" if ecart < 0 else "="
     if sens == 0 or ecart == 0:
         classe = "rf-neutre"
@@ -611,46 +618,85 @@ def _ecart(actuel: pd.Series, reference: pd.Series | None, colonne: str, mode: s
     return f"{fleche} {texte}", classe
 
 
-def afficher_tuiles(df_selection: pd.DataFrame, mois: pd.Timestamp, detail_volume: str) -> None:
-    """4 tuiles KPI du mois choisi, comparées à M-1 et N-1 sur le MÊME périmètre.
+def _tuile(colonne_page, libelle: str, valeur: str, detail: str, aide: str,
+           actuel: pd.Series, references: list, colonne: str, mode: str, sens: int) -> None:
+    """Dessine une tuile KPI : libellé, valeur, détail, puis une ligne d'écart par mois de référence."""
+    lignes_ecart = ""
+    for nom_reference, reference in references:
+        texte, classe = _ecart(actuel, reference, colonne, mode, sens)
+        lignes_ecart += (
+            f'<div class="rf-kpi-ecart"><span class="rf-ref">{nom_reference}</span>'
+            f'<span class="{classe}">{texte}</span></div>'
+        )
+    colonne_page.markdown(
+        f'<div class="rf-kpi" title="{html.escape(aide)}">'
+        f'<div class="rf-kpi-libelle">{libelle}</div>'
+        f'<div class="rf-kpi-valeur">{valeur}</div>'
+        f'<div class="rf-kpi-detail">{detail}</div>'
+        f'{lignes_ecart}</div>',
+        unsafe_allow_html=True,
+    )
 
-    df_selection : toutes les dates de la sélection (liaisons ou régions choisies).
-    detail_volume : texte sous « Trains prévus » (ex. « 152 liaisons sur 152 »).
-    """
+
+def _references(fonction, df_selection: pd.DataFrame, mois: pd.Timestamp) -> list:
+    """Indicateurs de M-1 et N-1 (même fonction de calcul, même périmètre)."""
+    m_1, n_1 = mois - pd.DateOffset(months=1), mois - pd.DateOffset(years=1)
+    return [(f"M-1 · {mois_fr(m_1)}", fonction(df_selection, m_1)),
+            (f"N-1 · {mois_fr(n_1)}", fonction(df_selection, n_1))]
+
+
+def afficher_tuiles(df_selection: pd.DataFrame, mois: pd.Timestamp, detail_volume: str) -> None:
+    """Synthèse : 4 tuiles KPI du mois, comparées à M-1 et N-1 sur le MÊME périmètre."""
     actuel = indicateurs_mois(df_selection, mois)
     if actuel is None:
         encadre_info("Aucune donnée pour cette sélection ce mois-ci.")
         return
-
-    m_1, n_1 = mois - pd.DateOffset(months=1), mois - pd.DateOffset(years=1)
-    references = [
-        (f"M-1 · {mois_fr(m_1)}", indicateurs_mois(df_selection, m_1)),
-        (f"N-1 · {mois_fr(n_1)}", indicateurs_mois(df_selection, n_1)),
-    ]
+    references = _references(indicateurs_mois, df_selection, mois)
     details = {
         "trains_prevus": detail_volume,
         "taux_regularite": f"{entier(actuel['trains_a_l_heure'])} à l'heure sur {entier(actuel['trains_circules'])} circulés",
         "taux_retard": f"{entier(actuel['trains_en_retard'])} trains en retard",
         "taux_annulation": f"{entier(actuel['trains_annules'])} trains annulés",
     }
-
     for colonne_page, (libelle, colonne, mode, sens, aide) in zip(st.columns(4), KPIS):
         valeur = entier(actuel[colonne]) if mode == "pct" else pct(actuel[colonne])
-        lignes_ecart = ""
-        for nom_reference, reference in references:
-            texte, classe = _ecart(actuel, reference, colonne, mode, sens)
-            lignes_ecart += (
-                f'<div class="rf-kpi-ecart"><span class="rf-ref">{nom_reference}</span>'
-                f'<span class="{classe}">{texte}</span></div>'
-            )
-        colonne_page.markdown(
-            f'<div class="rf-kpi" title="{html.escape(aide)}">'
-            f'<div class="rf-kpi-libelle">{libelle}</div>'
-            f'<div class="rf-kpi-valeur">{valeur}</div>'
-            f'<div class="rf-kpi-detail">{details[colonne]}</div>'
-            f'{lignes_ecart}</div>',
-            unsafe_allow_html=True,
-        )
+        _tuile(colonne_page, libelle, valeur, details[colonne], aide, actuel, references, colonne, mode, sens)
+
+
+# (libellé, colonne, mode d'écart, sens, aide) — tuiles de la page Détails TGV
+KPIS_RETARDS = [
+    ("Trains en retard", "trains_en_retard", "pct", -1,
+     "Trains arrivés en retard (seuil de 5, 10 ou 15 min selon la durée du trajet)."),
+    ("Retard moyen", "retard_moyen_min", "min", -1,
+     "Retard moyen à l'arrivée des trains en retard, en minutes (moyenne pondérée par liaison)."),
+    ("Retards > 30 min", "part_sup_30", "pt", -1,
+     "Part des trains en retard arrivés avec plus de 30 minutes de retard."),
+    ("Retards > 60 min", "part_sup_60", "pt", -1,
+     "Part des trains en retard arrivés avec plus de 60 minutes de retard."),
+]
+
+
+def afficher_tuiles_retards(df_selection: pd.DataFrame, mois: pd.Timestamp, detail_volume: str) -> None:
+    """Détails TGV : 4 tuiles sur les retards du mois, comparées à M-1 et N-1 sur le MÊME périmètre."""
+    actuel = indicateurs_retards_mois(df_selection, mois)
+    if actuel is None:
+        encadre_info("Aucune donnée pour cette sélection ce mois-ci.")
+        return
+    references = _references(indicateurs_retards_mois, df_selection, mois)
+    valeurs = {
+        "trains_en_retard": entier(actuel["trains_en_retard"]),
+        "retard_moyen_min": f"{actuel['retard_moyen_min']:.1f} min".replace(".", ","),
+        "part_sup_30": pct(actuel["part_sup_30"]),
+        "part_sup_60": pct(actuel["part_sup_60"]),
+    }
+    details = {
+        "trains_en_retard": detail_volume,
+        "retard_moyen_min": "par train en retard",
+        "part_sup_30": f"{entier(actuel['retards_sup_30'])} trains",
+        "part_sup_60": f"{entier(actuel['retards_sup_60'])} trains",
+    }
+    for colonne_page, (libelle, colonne, mode, sens, aide) in zip(st.columns(4), KPIS_RETARDS):
+        _tuile(colonne_page, libelle, valeurs[colonne], details[colonne], aide, actuel, references, colonne, mode, sens)
 
 # --- Répartition des trains prévus (donut) -----------------------------------
 # Couleurs vérifiées (lisibilité + daltonisme) ; chaque part porte aussi son % écrit.
@@ -738,6 +784,89 @@ def afficher_classement(df_mois: pd.DataFrame, colonne: str, titre: str,
 
 
 # =============================================================================
+# DÉTAILS TGV (causes et durée des retards)
+# =============================================================================
+
+# cause : (libellé, responsable, couleur) — couleurs vérifiées (lisibilité + daltonisme)
+CAUSES_AFFICHAGE = {
+    "cause_infrastructure": ("Infrastructure", "SNCF Réseau", "#1757AC"),
+    "cause_gestion_trafic": ("Gestion du trafic", "SNCF Réseau", "#519CED"),
+    "cause_materiel_roulant": ("Matériel roulant", "Transporteur", "#82276F"),
+    "cause_gestion_gare": ("Gestion en gare", "Transporteur", "#D06BA8"),
+    "cause_prise_en_charge_voyageurs": ("Prise en charge des voyageurs", "Voyageurs", "#F2A600"),
+    "cause_externe": ("Causes externes", "Externe", "#00B894"),
+}
+# Durée des retards : une seule teinte, du clair (court) au foncé (long)
+COULEURS_DUREES = ["#E7B8D5", "#C96BA6", "#A8197D", "#5E0F45"]
+
+
+def afficher_donut_causes(df_mois: pd.DataFrame) -> None:
+    """Donut : répartition des causes des retards de plus de 15 min, couleurs par responsable."""
+    with st.container(key="carte-causes"):
+        st.markdown(
+            '<div class="rf-graph-titre">Causes des retards de plus de 15 min</div>'
+            '<div class="rf-graph-note">Chaque liaison pèse selon son nombre de retards. '
+            'Responsables : regroupement indicatif.</div>',
+            unsafe_allow_html=True,
+        )
+        resultat = repartition_causes(df_mois)
+        if resultat is None:
+            encadre_info("Causes non renseignées pour cette sélection.")
+            return
+        parts, nb_retards = resultat
+        libelles = [f"{libelle} · {responsable}" for libelle, responsable, _ in CAUSES_AFFICHAGE.values()]
+        fig = go.Figure(go.Pie(
+            labels=libelles, values=[parts[cause] for cause in CAUSES_AFFICHAGE], hole=0.6,
+            sort=False, direction="clockwise", rotation=90,
+            marker=dict(colors=[couleur for *_, couleur in CAUSES_AFFICHAGE.values()],
+                        line=dict(color="#FFFFFF", width=2)),
+            texttemplate="%{percent:.0%}", textposition="outside", textfont=dict(size=12, color="#1F1F1F"),
+            hovertemplate="<b>%{label}</b><br>%{percent:.1%} des retards > 15 min<extra></extra>",
+        ))
+        fig.add_annotation(
+            text=f"<b>{entier(nb_retards)}</b><br>retards<br>> 15 min", showarrow=False,
+            font=dict(size=14, family="Montserrat, sans-serif", color="#1F1F1F"),
+        )
+        fig.update_layout(
+            height=440, margin=dict(l=40, r=40, t=20, b=20), separators=", ",
+            font=dict(family="Montserrat, sans-serif", color="#1F1F1F", size=12),
+            legend=dict(orientation="h", y=-0.1, x=0.5, xanchor="center"),
+        )
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+
+def afficher_durees(df_mois: pd.DataFrame) -> None:
+    """Barres : part des trains en retard par tranche de durée (du plus court au plus long)."""
+    with st.container(key="carte-durees"):
+        st.markdown(
+            '<div class="rf-graph-titre">Durée des retards</div>'
+            '<div class="rf-graph-note">En % des trains en retard. Plus la couleur est foncée, '
+            'plus le retard est long.</div>',
+            unsafe_allow_html=True,
+        )
+        durees = repartition_durees(df_mois)
+        if durees is None or durees.sum() == 0:
+            encadre_info("Détail des durées indisponible pour cette sélection.")
+            return
+        parts = durees / durees.sum() * 100
+        fig = go.Figure(go.Bar(
+            y=list(durees.index), x=parts, orientation="h",
+            marker=dict(color=COULEURS_DUREES, line=dict(color="#FFFFFF", width=2)),
+            text=[f"{p:.1f} %".replace(".", ",") for p in parts], textposition="outside",
+            textfont=dict(size=13, color="#1F1F1F"),
+            customdata=durees.values,
+            hovertemplate="<b>%{y}</b><br>%{customdata:,.0f} trains · %{x:.1f} %<extra></extra>",
+        ))
+        fig.update_layout(
+            height=440, bargap=0.35, margin=dict(l=10, r=40, t=20, b=20), separators=", ",
+            font=dict(family="Montserrat, sans-serif", color="#1F1F1F", size=13), showlegend=False,
+            xaxis=dict(ticksuffix=" %", gridcolor="#F1E8EE", zeroline=False, range=[0, parts.max() * 1.2]),
+            yaxis=dict(autorange="reversed", title=None),
+        )
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+        
+
+# =============================================================================
 # DYNAMIQUE (tendance et saisonnalité)
 # =============================================================================
 
@@ -800,29 +929,24 @@ def afficher_tendance(df_selection: pd.DataFrame, debut: pd.Timestamp, fin: pd.T
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
-def _degrade(couleur_debut: str, couleur_fin: str, nombre: int) -> list[str]:
-    """Nombre couleurs régulièrement espacées entre deux couleurs hexadécimales (du clair au foncé)."""
-    if nombre == 1:
-        return [couleur_fin]
-    debut = [int(couleur_debut[i:i + 2], 16) for i in (1, 3, 5)]
-    fin = [int(couleur_fin[i:i + 2], 16) for i in (1, 3, 5)]
-    return [
-        "#" + "".join(f"{round(debut[k] + (fin[k] - debut[k]) * i / (nombre - 1)):02X}" for k in range(3))
-        for i in range(nombre)
-    ]
+# Couleurs des années récentes : bien distinctes, vérifiées (lisibilité + daltonisme).
+# Ordre fixe : la plus récente d'abord. Les années plus anciennes sont en gris.
+COULEURS_ANNEES = ["#257DE0", "#F47230", "#00B894", "#F2A600", "#EE7FAC"]
+GRIS_ANNEES_ANCIENNES = "#D9D2D7"
 
 
 def afficher_saisonnalite(df_selection: pd.DataFrame, debut: pd.Timestamp, fin: pd.Timestamp, indicateur: str) -> None:
-    """Une courbe par année (axe janv. → déc.), en dégradé de violet : plus foncé = plus récent.
+    """Une courbe par année (axe janv. → déc.).
 
-    L'année la plus récente de la période est en trait épais, avec son nom en bout de courbe.
+    Les 5 années les plus récentes ont chacune une couleur distincte (la plus récente
+    en trait épais) ; les plus anciennes sont en gris clair, en fond.
     """
     colonne, definition = INDICATEURS_DYNAMIQUE[indicateur]
     with st.container(key="carte-saisonnalite"):
         st.markdown(
             f'<div class="rf-graph-titre">Saisonnalité : {indicateur.lower()} mois par mois</div>'
-            '<div class="rf-graph-note">Une courbe par année : plus elle est foncée, plus elle est récente. '
-            'Cliquer sur une année dans la légende pour la masquer.</div>',
+            f'<div class="rf-graph-note">Une courbe par année : les {len(COULEURS_ANNEES)} plus récentes en couleur, '
+            'les plus anciennes en gris. Cliquer sur une année dans la légende pour la masquer ou l\'afficher.</div>',
             unsafe_allow_html=True,
         )
         periode = df_selection[df_selection["date"].between(debut, fin)]
@@ -832,16 +956,21 @@ def afficher_saisonnalite(df_selection: pd.DataFrame, debut: pd.Timestamp, fin: 
 
         mensuel = agreger(periode, ["annee", "mois"])   # comptages additionnés, taux recalculés
         annees = sorted(mensuel["annee"].unique())
-        couleurs = _degrade("#DDB9D2", "#4F1643", len(annees))
+        recentes = list(reversed(annees))[:len(COULEURS_ANNEES)]           # la plus récente d'abord
+        couleur_de = {annee: couleur for annee, couleur in zip(recentes, COULEURS_ANNEES)}
 
         fig = go.Figure()
-        for annee, couleur in zip(annees, couleurs):
+        for annee in annees:   # des plus anciennes aux plus récentes : les couleurs passent au premier plan
             serie = mensuel[mensuel["annee"] == annee].sort_values("mois")
-            recente = annee == annees[-1]
+            la_plus_recente = annee == annees[-1]
+            if annee in couleur_de:
+                trait = dict(color=couleur_de[annee], width=3.5 if la_plus_recente else 2.2)
+            else:
+                trait = dict(color=GRIS_ANNEES_ANCIENNES, width=1.2)
             fig.add_trace(go.Scatter(
                 x=serie["mois"], y=serie[colonne], name=str(annee),
-                mode="lines+markers" if recente else "lines",
-                line=dict(color=couleur, width=3.5 if recente else 1.8), marker=dict(size=8),
+                mode="lines+markers" if la_plus_recente else "lines",
+                line=trait, marker=dict(size=8),
                 hovertemplate=f"{annee} · %{{y:.1f}} %<extra></extra>",
             ))
 
@@ -861,7 +990,7 @@ def afficher_saisonnalite(df_selection: pd.DataFrame, debut: pd.Timestamp, fin: 
         )
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
-        
+
 # =============================================================================
 # TABLEAU DE DONNÉES (page Données)
 # =============================================================================

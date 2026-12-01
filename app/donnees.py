@@ -41,6 +41,7 @@ CONFIG = lire_config()
 PROCESSED_DIR = PROJECT_ROOT / CONFIG.get("PROCESSED_DIR", "data/processed")
 FICHIER_REGULARITE = PROCESSED_DIR / "regularite_mensuelle.csv"
 FICHIER_ETAT = PROCESSED_DIR / "etat_alimentation.csv"
+FICHIER_RETARDS_TGV = PROCESSED_DIR / "tgv_retards.csv"
 
 COMPTAGES = ["trains_prevus", "trains_circules", "trains_annules", "trains_en_retard"]
 
@@ -197,17 +198,18 @@ def etat_alimentation(aujourd_hui: pd.Timestamp | None = None) -> pd.DataFrame |
     return etat.set_index("type_train")
 
 def mois_par_defaut(df: pd.DataFrame) -> pd.Timestamp:
-    """Mois proposé par défaut : le dernier mois disponible pour TOUS les services à jour.
+    """Mois proposé par défaut : le dernier mois disponible pour TOUS les services alimentés.
 
     Exemple : TER jusqu'en oct. 2026, TGV jusqu'en sept. 2026 → sept. 2026.
-    Les services en retard ou interrompus sont ignorés pour ne pas bloquer le rapport.
-    Sans état d'alimentation, on prend le mois le plus récent des données.
+    Seuls les services au flux INTERROMPU sont ignorés (ex. Intercités). Un service
+    simplement en retard de publication (ex. TGV en décembre) reste pris en compte :
+    sinon le rapport s'ouvrirait sur un mois où il n'a pas encore de données.
     """
     etat = etat_alimentation()
     if etat is not None:
-        a_jour = etat.loc[etat["statut"] == "À jour", "dernier_mois"]
-        if not a_jour.empty:
-            return a_jour.min()
+        alimentes = etat.loc[etat["statut"] != "Interrompu", "dernier_mois"]
+        if not alimentes.empty:
+            return alimentes.min()
     return df["date"].max()
 
 def indicateurs_mois(df: pd.DataFrame, mois: pd.Timestamp) -> pd.Series | None:
@@ -238,3 +240,68 @@ def repartition_par_entite(df_mois: pd.DataFrame, colonne_entite: str) -> pd.Dat
         part_en_retard=agrege["trains_en_retard"] / base * 100,
         part_annules=agrege["trains_annules"] / base * 100,
     ).sort_values("part_a_l_heure")
+
+
+def charger_retards_tgv() -> pd.DataFrame:
+    """Table des retards TGV de l'étape 2 (durées et causes), avec une colonne « perimetre » (liaison)."""
+    if not FICHIER_RETARDS_TGV.is_file():
+        st.error("Données de retards TGV introuvables. Lancez d'abord le pipeline : `bash run.sh`")
+        st.stop()
+    df = _lire_csv(str(FICHIER_RETARDS_TGV), FICHIER_RETARDS_TGV.stat().st_mtime)
+    return df.assign(perimetre=df["gare_depart"] + " → " + df["gare_arrivee"])
+
+
+def indicateurs_retards_mois(df: pd.DataFrame, mois: pd.Timestamp) -> pd.Series | None:
+    """Indicateurs de retard TGV d'un mois sur une sélection de liaisons.
+
+    retard_moyen_min : moyenne pondérée par le nombre de trains en retard de chaque liaison.
+    part_sup_30 / part_sup_60 : sur les seules lignes dont le détail des durées est valide.
+    Renvoie None si la sélection n'a aucune donnée ce mois-là.
+    """
+    lignes = df[df["date"] == mois]
+    if lignes.empty:
+        return None
+    avec_moyenne = lignes.dropna(subset=["retard_moyen_min"])
+    durees_valides = lignes.dropna(subset=["retards_sup_30", "retards_sup_60"])
+    base_durees = durees_valides["trains_en_retard"].sum()
+    return pd.Series({
+        "trains_en_retard": lignes["trains_en_retard"].sum(),
+        "retard_moyen_min": (avec_moyenne["retard_moyen_min"] * avec_moyenne["trains_en_retard"]).sum()
+                            / avec_moyenne["trains_en_retard"].sum(),
+        "retards_sup_30": durees_valides["retards_sup_30"].sum(),
+        "retards_sup_60": durees_valides["retards_sup_60"].sum(),
+        "part_sup_30": durees_valides["retards_sup_30"].sum() / base_durees * 100 if base_durees else float("nan"),
+        "part_sup_60": durees_valides["retards_sup_60"].sum() / base_durees * 100 if base_durees else float("nan"),
+    })
+
+CAUSES_RETARD = [
+    "cause_infrastructure", "cause_gestion_trafic", "cause_materiel_roulant",
+    "cause_gestion_gare", "cause_prise_en_charge_voyageurs", "cause_externe",
+]
+
+
+def repartition_causes(df_mois: pd.DataFrame) -> tuple[pd.Series, float] | None:
+    """Part (en %) de chaque cause dans les retards de plus de 15 min, toutes liaisons confondues.
+
+    Chaque pourcentage est pondéré par le nombre de retards > 15 min de sa liaison
+    (jamais de moyenne simple de pourcentages). Renvoie (parts, nombre de retards > 15 min).
+    """
+    lignes = df_mois.dropna(subset=["retards_sup_15", *CAUSES_RETARD])
+    poids = lignes["retards_sup_15"]
+    if poids.sum() == 0:
+        return None
+    return lignes[CAUSES_RETARD].mul(poids, axis=0).sum() / poids.sum(), poids.sum()
+
+
+def repartition_durees(df_mois: pd.DataFrame) -> pd.Series | None:
+    """Nombre de trains en retard par tranche de durée (lignes au détail des durées valide)."""
+    lignes = df_mois.dropna(subset=["retards_sup_15", "retards_sup_30", "retards_sup_60"])
+    if lignes.empty:
+        return None
+    somme = lignes[["trains_en_retard", "retards_sup_15", "retards_sup_30", "retards_sup_60"]].sum()
+    return pd.Series({
+        "Moins de 15 min": somme["trains_en_retard"] - somme["retards_sup_15"],
+        "15 à 30 min": somme["retards_sup_15"] - somme["retards_sup_30"],
+        "30 à 60 min": somme["retards_sup_30"] - somme["retards_sup_60"],
+        "Plus de 60 min": somme["retards_sup_60"],
+    })
