@@ -1,0 +1,9 @@
+# Thème du dashboard : fond blanc, couleur principale magenta SNCF
+# (couleurs approchées à partir du dégradé du logo, sans le logo lui-même)
+[theme]
+base = "light"
+primaryColor = "#A8197D"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F6F1F5"
+textColor = "#1F1F1F"
+font = "sans serif"

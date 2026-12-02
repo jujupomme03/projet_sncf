@@ -14,11 +14,13 @@ les met tous au même format, puis écrit dans data/processed/ :
      nom_mois            nom du mois (Janvier à Décembre)
      saison              Hiver, Printemps, Été ou Automne
      type_train          "TER", "Intercités" ou "TGV"
-     perimetre           TER : nom de région d'origine ; Intercités/TGV : "DÉPART → ARRIVÉE"
-     region              TER : région actuelle (découpage 2016) ; vide sinon
+     perimetre           TER : région actuelle ; Intercités/TGV : "DÉPART → ARRIVÉE"
+     region              TER : région actuelle (découpage 2016 : anciennes régions et lots
+                         ouverts à la concurrence additionnés) ; vide sinon
      gare_depart         Intercités/TGV ; vide pour le TER
      gare_arrivee        Intercités/TGV ; vide pour le TER
-     service_tgv         TGV : "National" ou "International" ; vide sinon
+     service_tgv         TGV : "National"; vide sinon
+                         (liaisons en France uniquement : liaisons internationales retirées)
      trains_prevus       trains programmés
      trains_circules     trains ayant réellement circulé
      trains_annules      trains annulés
@@ -31,8 +33,15 @@ les met tous au même format, puis écrit dans data/processed/ :
                          comparé aux autres mois du MÊME type de train (centiles 10, 35, 65, 90) :
                          10 % des mois les pires / 25 % / 30 % / 25 % / 10 % des mois les meilleurs
 
-2. tgv_causes_retards.csv
-   Répartition (en %) des causes de retard des TGV, par mois et par liaison.
+2. tgv_retards.csv
+   TGV, par liaison et par mois : nombre de trains en retard, retards de plus de
+   15 / 30 / 60 min, retard moyen des trains en retard (min), et répartition (en %)
+   des causes des retards de plus de 15 min (à pondérer par retards_sup_15).
+
+3. etat_alimentation.csv
+   Une ligne par type de train : premier et dernier mois disponibles,
+   date de la dernière collecte, date de dernière mise à jour du jeu par la SNCF
+   (lue dans data/raw/metadata/). Sert aux alertes « données à jour » du dashboard.
 
 Les fichiers bruts sont seulement LUS, jamais modifiés.
 
@@ -58,6 +67,8 @@ PROCESSED_DIR_REL = os.environ.get("PROCESSED_DIR", "data/processed")
 LOG_DIR_REL = os.environ.get("LOG_DIR", "logs")
 RAW_DIR = PROJECT_ROOT / RAW_DIR_REL
 PROCESSED_DIR = PROJECT_ROOT / PROCESSED_DIR_REL
+METADATA_DIR_REL = os.environ.get("METADATA_DIR", "data/raw/metadata")
+METADATA_DIR = PROJECT_ROOT / METADATA_DIR_REL
 
 # Lancé par run.sh : on écrit dans le fichier de log commun (LOG_FILE).
 # Lancé seul : on crée notre propre fichier, comme collect.sh.
@@ -131,6 +142,15 @@ REGIONS_2016 = {
     "Sud Azur": "Provence-Alpes-Côte d'Azur",
 }
 
+# --- Périmètre d'analyse : liaisons en France uniquement ---------------------
+# Gares hors de France, relevées dans les liaisons TGV internationales.
+# Certaines liaisons vers l'étranger sont classées « National » dans les
+# données SNCF (ex. Paris – Barcelone, 12 mois) : on exclut donc par gare,
+# et pas seulement selon le service (National / International).
+GARES_ETRANGERES = {
+    "BARCELONA", "FRANCFORT", "GENEVE", "ITALIE", "LAUSANNE", "MADRID", "STUTTGART", "ZURICH",
+}
+
 # --- Causes de retard TGV : nom brut → nom lisible ---------------------------
 CAUSES_TGV = {
     "prct_cause_externe": "cause_externe",
@@ -139,6 +159,15 @@ CAUSES_TGV = {
     "prct_cause_materiel_roulant": "cause_materiel_roulant",
     "prct_cause_gestion_gare": "cause_gestion_gare",
     "prct_cause_prise_en_charge_voyageurs": "cause_prise_en_charge_voyageurs",
+}
+
+# --- Durée des retards TGV : nom brut → nom lisible ---------------------------
+COLONNES_RETARDS_TGV = {
+    "nb_train_retard_arrivee": "trains_en_retard",
+    "nb_train_retard_sup_15": "retards_sup_15",
+    "nb_train_retard_sup_30": "retards_sup_30",
+    "nb_train_retard_sup_60": "retards_sup_60",
+    "retard_moyen_arrivee": "retard_moyen_min",
 }
 
 # --- Mois : numéro → nom, et numéro → saison ---------------------------------
@@ -223,25 +252,44 @@ def charger(type_train: str) -> pd.DataFrame:
 # =============================================================================
 
 def format_ter(brut: pd.DataFrame) -> pd.DataFrame:
-    """TER : une ligne par région et par mois."""
+    """TER : une ligne par RÉGION ACTUELLE (découpage 2016) et par mois.
+
+    Les anciennes régions (avant 2016) et les lots ouverts à la concurrence
+    (Etoile Amiens…) sont additionnés dans leur région actuelle, comme si le
+    découpage 2016 avait toujours existé.
+    Si un des périmètres d'une région n'a pas de comptage un mois donné
+    (ex. Lorraine 2013), toute la région est mise à vide ce mois-là, puis
+    retirée au nettoyage : un total incomplet serait trompeur.
+    """
     df = pd.DataFrame({
         "date": brut["date"],
-        "type_train": "TER",
         "perimetre": brut["region"],
         "region": brut["region"].map(REGIONS_2016),
-        "gare_depart": None,
-        "gare_arrivee": None,
-        "service_tgv": None,
-        "trains_prevus": brut["nombre_de_trains_programmes"],
-        "trains_circules": brut["nombre_de_trains_ayant_circule"],
-        "trains_annules": brut["nombre_de_trains_annules"],
-        "trains_en_retard": brut["nombre_de_trains_en_retard_a_l_arrivee"],
+        **{
+            "trains_prevus": brut["nombre_de_trains_programmes"],
+            "trains_circules": brut["nombre_de_trains_ayant_circule"],
+            "trains_annules": brut["nombre_de_trains_annules"],
+            "trains_en_retard": brut["nombre_de_trains_en_retard_a_l_arrivee"],
+        },
     })
     # Signale les noms de région absents de la table REGIONS_2016
     sans_region = sorted(df.loc[df["region"].isna(), "perimetre"].dropna().unique())
     if sans_region:
         log_warn(f"TER : périmètres sans région attribuée : {', '.join(sans_region)}")
-    return df
+
+    # Regroupement par région actuelle (un périmètre inconnu garde son propre nom)
+    df = df.assign(perimetre=df["region"].fillna(df["perimetre"]))
+
+    def sommer(serie: pd.Series) -> float:
+        """Somme, ou vide si une seule valeur manque (total incomplet = inutilisable)."""
+        return serie.sum(min_count=len(serie))
+
+    regroupe = df.groupby(["date", "perimetre"], as_index=False).agg(
+        region=("region", "first"),
+        **{colonne: (colonne, sommer) for colonne in COMPTAGES},
+    )
+    log_info(f"TER : {len(df)} lignes publiées regroupées en {len(regroupe)} lignes région × mois (découpage 2016)")
+    return regroupe.assign(type_train="TER", gare_depart=None, gare_arrivee=None, service_tgv=None)
 
 
 def format_intercites(brut: pd.DataFrame) -> pd.DataFrame:
@@ -328,6 +376,19 @@ def nettoyer(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
     df[COMPTAGES] = df[COMPTAGES].astype("int64")
     return df
 
+def garder_france(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
+    """Périmètre d'analyse : liaisons Intercités et TGV en France uniquement.
+
+    TGV : service « National » ET aucune gare étrangère. Intercités : aucune gare
+    étrangère (filet de sécurité : ils sont aujourd'hui tous en France).
+    """
+    if type_train == "TER":
+        return df
+    a_retirer = df["gare_depart"].isin(GARES_ETRANGERES) | df["gare_arrivee"].isin(GARES_ETRANGERES)
+    if type_train == "TGV":
+        a_retirer |= df["service_tgv"] != "National"
+    return retirer(df, a_retirer, "liaisons internationales (hors périmètre France)", type_train)
+
 
 # =============================================================================
 # 4. INDICATEURS
@@ -376,21 +437,97 @@ def ajouter_categorie_fiabilite(df: pd.DataFrame) -> pd.DataFrame:
     return df.assign(categorie_fiabilite=categories)
 
 
-def preparer_causes_tgv(brut: pd.DataFrame) -> pd.DataFrame:
-    """Table des causes de retard TGV (en % des trains en retard)."""
+def preparer_retards_tgv(brut: pd.DataFrame) -> pd.DataFrame:
+    """Table des retards TGV par liaison et par mois : durée des retards et causes.
+
+    - retards_sup_15 / _30 / _60 : trains arrivés avec plus de 15 / 30 / 60 min de retard
+    - retard_moyen_min : retard moyen à l'arrivée des trains en retard (minutes)
+    - cause_* : répartition (en %) des causes des retards de PLUS DE 15 MIN
+      (vérifié dans les données : une liaison-mois sans retard > 15 min n'a, dans
+      la très grande majorité des cas, aucune cause renseignée). Vides si non
+      renseignées. Pour les additionner, pondérer par retards_sup_15.
+    Durées incohérentes (ex. plus de retards > 60 min que > 30 min, erreur de la
+    source sur quelques centaines de lignes) : seules les colonnes de durée sont
+    mises à vide ; la ligne reste utilisée pour le nombre de retards et le retard moyen.
+    """
     df = pd.DataFrame({
         "date": pd.to_datetime(brut["date"], format="%Y-%m", errors="coerce"),
         "service_tgv": brut["service"],
         "gare_depart": brut["gare_depart"],
         "gare_arrivee": brut["gare_arrivee"],
-        "trains_en_retard": brut["nb_train_retard_arrivee"],
+        **{nouveau: brut[ancien] for ancien, nouveau in COLONNES_RETARDS_TGV.items()},
         **{nouveau: brut[ancien] for ancien, nouveau in CAUSES_TGV.items()},
     })
-    sans_cause = df[list(CAUSES_TGV.values())].sum(axis=1) == 0
-    a_retirer = df["date"].isna() | (df["trains_en_retard"] <= 0) | sans_cause
-    df = retirer(df, a_retirer, "aucun retard ou causes non renseignées", "TGV causes")
-    return df.sort_values(["gare_depart", "gare_arrivee", "service_tgv", "date"])
+    international = (
+        (df["service_tgv"] != "National")
+        | df["gare_depart"].isin(GARES_ETRANGERES) | df["gare_arrivee"].isin(GARES_ETRANGERES)
+    )
+    df = retirer(df, international, "liaisons internationales (hors périmètre France)", "TGV retards")
+    df = retirer(df, df["date"].isna() | (df["trains_en_retard"].fillna(0) <= 0),
+                 "date illisible ou aucun train en retard", "TGV retards")
 
+    # Durées incohérentes : on vide le détail des durées, on garde la ligne
+    durees = ["retards_sup_15", "retards_sup_30", "retards_sup_60"]
+    incoherent = (
+        (df["retards_sup_60"] > df["retards_sup_30"])
+        | (df["retards_sup_30"] > df["retards_sup_15"])
+        | (df["retards_sup_15"] > df["trains_en_retard"])
+    )
+    df.loc[incoherent, durees] = float("nan")
+    if incoherent.any():
+        log_warn(f"TGV retards : durées incohérentes sur {int(incoherent.sum())} ligne(s) "
+                 "(ex. plus de retards > 60 min que > 30 min) : détail des durées mis à vide")
+
+    # Causes toutes à 0 = non renseignées : vides (la ligne reste utile pour le reste)
+    causes = list(CAUSES_TGV.values())
+    sans_cause = df[causes].fillna(0).sum(axis=1) == 0
+    df.loc[sans_cause, causes] = float("nan")
+    if sans_cause.any():
+        log_info(f"TGV retards : causes non renseignées sur {int(sans_cause.sum())} ligne(s), "
+                 "gardées pour la durée des retards")
+    return df.drop(columns="service_tgv").sort_values(["gare_depart", "gare_arrivee", "date"])
+
+
+def lire_date_maj_sncf(fichier_brut: str) -> pd.Timestamp | None:
+    """Date de dernière modification du jeu par la SNCF (métadonnées de l'étape 1).
+
+    Renvoie None si les métadonnées sont absentes ou illisibles :
+    le dashboard affichera alors « inconnue », sans bloquer le pipeline.
+    """
+    chemin = METADATA_DIR / fichier_brut
+    try:
+        with open(chemin, encoding="utf-8") as f:
+            return pd.Timestamp(json.load(f)["metas"]["default"]["modified"])
+    except (OSError, ValueError, KeyError, TypeError):
+        log_warn(f"Métadonnées absentes ou illisibles : {METADATA_DIR_REL}/{fichier_brut}")
+        return None
+
+
+def preparer_etat_alimentation(regularite: pd.DataFrame) -> pd.DataFrame:
+    """Une ligne par type de train : période couverte, date de collecte, date de mise à jour SNCF.
+
+    Le décalage et le statut (à jour / en retard / interrompu) dépendent de la
+    date du jour : ils sont calculés par le dashboard, au moment de l'affichage.
+    """
+    lignes = []
+    for type_train, fichier in FICHIERS_BRUTS.items():
+        dates = regularite.loc[regularite["type_train"] == type_train, "date"]
+        date_maj = lire_date_maj_sncf(fichier)
+        collecte = datetime.fromtimestamp((RAW_DIR / fichier).stat().st_mtime)
+        lignes.append({
+            "type_train": type_train,
+            "dataset_id": Path(fichier).stem,
+            "premier_mois": dates.min(),
+            "dernier_mois": dates.max(),
+            "date_collecte": f"{collecte:%Y-%m-%d %H:%M}",
+            "date_maj_sncf": f"{date_maj:%Y-%m-%d}" if date_maj is not None else None,
+        })
+        date_txt = lignes[-1]["date_maj_sncf"]
+        log_info(
+            f"{type_train} : données jusqu'à {dates.max():%Y-%m}, mises à jour par la SNCF "
+            + (f"le {date_txt}" if date_txt else "à une date inconnue")
+        )
+    return pd.DataFrame(lignes)
 
 # =============================================================================
 # 5. CONTRÔLES FINAUX ET SAUVEGARDE
@@ -410,9 +547,12 @@ def verifier(df: pd.DataFrame) -> None:
     types_absents = set(FICHIERS_BRUTS) - set(df["type_train"])
     if types_absents:
         erreurs.append(f"type(s) de train absent(s) : {', '.join(sorted(types_absents))}")
+    gares = set(df["gare_depart"].dropna()) | set(df["gare_arrivee"].dropna())
+    if gares & GARES_ETRANGERES:
+        erreurs.append(f"gare(s) étrangère(s) restante(s) : {', '.join(sorted(gares & GARES_ETRANGERES))}")
     if erreurs:
         raise ErreurPretraitement("contrôles finaux en échec : " + " ; ".join(erreurs))
-    log_info("Contrôles finaux OK (pas de doublon, taux entre 0 et 100, 3 types de train)")
+    log_info("Contrôles finaux OK (pas de doublon, taux entre 0 et 100, 3 types de train, aucune gare étrangère)")
 
 
 def sauvegarder(df: pd.DataFrame, nom_fichier: str) -> None:
@@ -444,7 +584,8 @@ def main() -> None:
     mise_au_format = {"TER": format_ter, "Intercités": format_intercites, "TGV": format_tgv}
     morceaux = []
     for type_train, fonction in mise_au_format.items():
-        propre = nettoyer(fonction(bruts[type_train]), type_train)
+        # Format commun → nettoyage → périmètre France (liaisons internationales retirées)
+        propre = garder_france(nettoyer(fonction(bruts[type_train]), type_train), type_train)
         log_info(
             f"{type_train} : {len(propre)} lignes propres, "
             f"de {propre['date'].min():%Y-%m} à {propre['date'].max():%Y-%m}"
@@ -458,7 +599,8 @@ def main() -> None:
     verifier(regularite)
 
     sauvegarder(regularite[COLONNES_SORTIE], "regularite_mensuelle.csv")
-    sauvegarder(preparer_causes_tgv(bruts["TGV"]), "tgv_causes_retards.csv")
+    sauvegarder(preparer_retards_tgv(bruts["TGV"]), "tgv_retards.csv")
+    sauvegarder(preparer_etat_alimentation(regularite), "etat_alimentation.csv")
 
     log_step("PRÉTRAITEMENT TERMINÉ AVEC SUCCÈS")
 
