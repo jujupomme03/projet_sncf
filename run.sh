@@ -6,6 +6,7 @@
 # Enchaîne les étapes du pipeline :
 #   1. Collecte des données brutes  (Bash + curl)   → scripts/collect.sh
 #   2. Prétraitement                (Python/pandas) → src/preprocess.py
+#   2 bis. Données de la carte      (Python)        → src/preparer_carte.py
 #   3. Indicateurs + dashboard      (Streamlit)     → app/app.py
 #
 # Usage : bash run.sh   ou   ./run.sh
@@ -59,6 +60,12 @@ main() {
   if ! "$PYTHON_BIN" "${PROJECT_ROOT}/src/preprocess.py"; then
     log_error "Étape 2 (prétraitement) en échec : arrêt du pipeline."
     exit 1
+  fi
+
+  # --- Étape 2 bis : données de la carte (Python) ---
+  # Facultative : en cas d'échec, le dashboard s'ouvre quand même.
+  if ! "$PYTHON_BIN" "${PROJECT_ROOT}/src/preparer_carte.py"; then
+    log_warn "Étape 2 bis (carte) en échec : la page Carte garde ses données précédentes (ou reste vide)."
   fi
 
   log_step "DONNÉES PRÊTES EN $(( $(date +%s) - start_time )) SECONDES"

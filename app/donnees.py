@@ -45,11 +45,6 @@ FICHIER_RETARDS_TGV = PROCESSED_DIR / "tgv_retards.csv"
 
 COMPTAGES = ["trains_prevus", "trains_circules", "trains_annules", "trains_en_retard"]
 
-# Dimension utilisée pour le filtre de chaque page :
-# le TER est publié par région, les Intercités et TGV par liaison (donc par gare).
-DIMENSION = {"TER": "region", "Intercités": "gare", "TGV": "gare"}
-LIBELLE_DIMENSION = {"region": "Régions", "gare": "Gares"}
-
 
 # =============================================================================
 # CHARGEMENT
@@ -97,24 +92,6 @@ def donnees_type(df: pd.DataFrame, type_train: str) -> pd.DataFrame:
     return lignes
 
 
-def par_dimension(df_type: pd.DataFrame, type_train: str) -> pd.DataFrame:
-    """Ajoute une colonne 'entite' selon la dimension de la page.
-
-    Pour une gare, on additionne toutes les liaisons qui en partent OU qui y
-    arrivent : chaque liaison apparaît donc une fois pour chacune de ses deux
-    gares. À utiliser pour comparer des gares, pas pour calculer un total.
-    """
-    if DIMENSION[type_train] == "region":
-        return df_type.assign(entite=df_type["region"])
-    return pd.concat(
-        [
-            df_type.assign(entite=df_type["gare_depart"]),
-            df_type.assign(entite=df_type["gare_arrivee"]),
-        ],
-        ignore_index=True,
-    )
-
-
 # =============================================================================
 # CALCULS
 # =============================================================================
@@ -153,17 +130,6 @@ def lisser_12_mois(serie: pd.DataFrame) -> pd.DataFrame:
     serie = serie.sort_values("date").set_index("date")
     cumul = serie[COMPTAGES].rolling(12, min_periods=12).sum()
     return ajouter_taux(cumul).reset_index()
-
-
-def disponibilite(df: pd.DataFrame) -> pd.DataFrame:
-    """Premier et dernier mois disponibles par type de train, et retard en mois
-    par rapport au type le plus à jour (ex. Intercités, publié en retard)."""
-    dispo = df.groupby("type_train")["date"].agg(debut="min", fin="max")
-    plus_recent = dispo["fin"].max()
-    dispo["mois_de_retard"] = (
-        (plus_recent.year - dispo["fin"].dt.year) * 12 + (plus_recent.month - dispo["fin"].dt.month)
-    )
-    return dispo
 
 
 STATUTS_ALIMENTATION = ["À jour", "En retard", "Interrompu"]
