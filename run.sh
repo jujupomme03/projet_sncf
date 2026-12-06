@@ -42,7 +42,8 @@ Options :
                  que s'ils manquent : ils changent très rarement.
   -h, --help     Affiche cette aide.
 
-Le dashboard s'ouvre ensuite sur http://localhost:8501 (Ctrl+C pour l'arrêter).
+Le dashboard s'ouvre ensuite dans le navigateur, sur http://localhost:8501
+(Ctrl+C pour l'arrêter). Autre port : STREAMLIT_PORT=8502 ./run.sh
 AIDE
 }
 
@@ -73,7 +74,16 @@ fi
 # shellcheck source=config/config.env
 source "${PROJECT_ROOT}/config/config.env"
 # Valeurs par défaut si config.env ne les définit pas
-: "${VENV_DIR:=.venv}" "${PYTHON_VERSION_MIN:=3.12}"
+: "${VENV_DIR:=.venv}" "${PYTHON_VERSION_MIN:=3.12}" "${STREAMLIT_PORT:=8501}"
+
+# --- Paramètres du dashboard selon l'endroit où il tourne --------------------
+if [[ "${IN_DOCKER:-0}" == "1" ]]; then
+  ADRESSE_ECOUTE="0.0.0.0"     # joignable depuis l'extérieur du conteneur (port publié par Docker)
+  SANS_NAVIGATEUR="true"       # pas de navigateur dans un conteneur
+else
+  ADRESSE_ECOUTE="localhost"   # joignable depuis cet ordinateur uniquement
+  SANS_NAVIGATEUR="false"      # Streamlit ouvre le navigateur tout seul
+fi
 
 # Paramètres transmis aux scripts appelés (les scripts Python ne lisent pas config.env)
 export RAW_DIR METADATA_DIR PROCESSED_DIR LOG_DIR
@@ -191,6 +201,37 @@ securiser_droits() {
   fi
 }
 
+# Vérifie que le port du dashboard est valide et libre, AVANT la collecte :
+# inutile de tout télécharger si le dashboard ne pourra pas démarrer.
+verifier_port() {
+  if [[ ! "$STREAMLIT_PORT" =~ ^[0-9]+$ ]] || (( STREAMLIT_PORT < 1024 || STREAMLIT_PORT > 65535 )); then
+    log_error "Port invalide : '${STREAMLIT_PORT}' (attendu : un nombre entre 1024 et 65535)."
+    exit 1
+  fi
+  # Test : réserver le port un instant, comme le fera Streamlit.
+  # SO_REUSEADDR (hors Windows) : un port tout juste libéré par un Ctrl+C n'est pas
+  # signalé à tort comme occupé ; un port réellement utilisé l'est toujours.
+  if ! "$PYTHON_BIN" - "$ADRESSE_ECOUTE" "$STREAMLIT_PORT" <<'PY'
+import os, socket, sys
+adresse, port = sys.argv[1], int(sys.argv[2])
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+if os.name != "nt":
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind((adresse, port))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+  then
+    log_error "Port ${STREAMLIT_PORT} déjà utilisé (un autre dashboard tourne peut-être encore)."
+    log_error "Arrêtez-le (Ctrl+C dans son terminal) ou choisissez un autre port : STREAMLIT_PORT=8502 ./run.sh"
+    exit 1
+  fi
+  log_info "Port ${STREAMLIT_PORT} libre pour le dashboard"
+}
+
 # Avec --no-collect : vérifie que les données brutes existent déjà.
 verifier_donnees_brutes() {
   local dataset_id manquants=()
@@ -216,11 +257,14 @@ main() {
   log_step "DÉMARRAGE DU PIPELINE SNCF"
   log_info "Racine du projet : ${PROJECT_ROOT}"
 
+  # --- Étape 0 : environnement Python (venv + bibliothèques) ---
+  preparer_environnement
+
   # --- Droits d'accès du projet ---
   securiser_droits
 
-  # --- Étape 0 : environnement Python (venv + bibliothèques) ---
-  preparer_environnement
+  # --- Port du dashboard (vérifié tout de suite) ---
+  verifier_port
 
   # --- Étape 1 : collecte (Bash) ---
   if (( COLLECTE == 0 )); then
@@ -254,14 +298,22 @@ main() {
     exit 1
   fi
   log_step "ÉTAPE 3 : DASHBOARD"
-  log_info "Ouvrez http://localhost:8501 dans votre navigateur (Ctrl+C pour arrêter)."
+  if [[ "$SANS_NAVIGATEUR" == "true" ]]; then
+    log_info "Dashboard sur le port ${STREAMLIT_PORT} (Ctrl+C pour arrêter)."
+  else
+    log_info "Ouverture du navigateur sur http://localhost:${STREAMLIT_PORT} (Ctrl+C pour arrêter)."
+    log_info "S'il ne s'ouvre pas tout seul, copiez cette adresse dans votre navigateur."
+  fi
   # exec : Streamlit remplace ce script ; Ctrl+C l'arrête proprement.
-  # --server.headless : pas de question interactive au premier lancement.
-  # --server.address localhost : dashboard accessible depuis cet ordinateur
-  #   uniquement, pas depuis les autres appareils du réseau.
+  # --server.headless false : Streamlit ouvre le navigateur (true dans Docker).
+  # --server.showEmailPrompt false : pas de question (e-mail) au premier lancement.
+  # --server.address : localhost en local (cet ordinateur seulement), 0.0.0.0 dans Docker.
   cd "$PROJECT_ROOT"
   exec "$PYTHON_BIN" -m streamlit run "${PROJECT_ROOT}/app/app.py" \
-       --server.headless true --server.address localhost \
+       --server.port "$STREAMLIT_PORT" \
+       --server.address "$ADRESSE_ECOUTE" \
+       --server.headless "$SANS_NAVIGATEUR" \
+       --server.showEmailPrompt false \
        --browser.gatherUsageStats false
 }
 
