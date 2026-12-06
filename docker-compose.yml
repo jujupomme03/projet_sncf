@@ -1,0 +1,30 @@
+# =============================================================================
+# Lancement du pipeline SNCF dans Docker : docker compose up --build
+# (Ctrl+C pour arrêter ; dashboard sur http://localhost:8501)
+# =============================================================================
+services:
+  dashboard:
+    build: .
+    image: projet-sncf
+    container_name: projet-sncf
+    # Petit processus init : Ctrl+C et « docker compose down » arrêtent
+    # Streamlit proprement et immédiatement.
+    init: true
+    ports:
+      # 127.0.0.1 : dashboard accessible depuis cet ordinateur uniquement.
+      # Port côté ordinateur modifiable : STREAMLIT_PORT=8502 docker compose up
+      - "127.0.0.1:${STREAMLIT_PORT:-8501}:8501"
+    volumes:
+      # Données et logs gardés entre deux lancements (volumes Docker nommés).
+      - donnees:/app/data
+      - logs:/app/logs
+    # Sécurité : aucune capacité système, pas d'élévation de privilèges.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+volumes:
+  donnees:
+  logs:
