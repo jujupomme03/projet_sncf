@@ -1,4 +1,0 @@
-Dans le terminal :
-pip install nom_de_la_bibliotheque
-pip freeze > requirements.txt          # met à jour la liste
-git add requirements.txt
