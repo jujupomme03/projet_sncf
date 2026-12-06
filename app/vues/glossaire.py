@@ -1,14 +1,24 @@
-"""glossaire.py — Glossaire et méthodologie : définition du retard et de l'annulation, indicateurs et calculs."""
+"""glossaire.py — Glossaire et méthodologie : retard et annulation, indicateurs et calculs, carte."""
+
 import streamlit as st
 
+from carte import EVOLUTION_FORTE, EVOLUTION_STABLE, VOLUME_MIN
 from composants import encadre_info, titre_page
+
+
+def _nombre(valeur: float) -> str:
+    """1.0 → « 1 » ; 2.5 → « 2,5 »."""
+    return f"{valeur:g}".replace(".", ",")
+
 
 titre_page("Glossaire et méthodologie")
 
 # --- 1. Train en retard et annulation ----------------------------------------
 with st.container(key="carte-glossaire-retard"):
-    st.markdown('<div class="rf-graph-titre">Train en retard et annulation, selon le service</div>',
-                unsafe_allow_html=True)
+    st.markdown(
+        '<div class="rf-graph-titre">Train en retard et annulation, selon le service</div>',
+        unsafe_allow_html=True,
+    )
     st.markdown("""
 | | TGV | Intercités | TER |
 |---|---|---|---|
@@ -27,7 +37,10 @@ st.markdown('<div class="rf-espace"></div>', unsafe_allow_html=True)
 
 # --- 2. Indicateurs et calculs -----------------------------------------------
 with st.container(key="carte-glossaire-indicateurs"):
-    st.markdown('<div class="rf-graph-titre">Indicateurs et calculs</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="rf-graph-titre">Indicateurs et calculs</div>',
+        unsafe_allow_html=True,
+    )
     encadre_info(
         "<b>Règle d'agrégation, utilisée partout :</b> on additionne d'abord les trains "
         "(liaisons, régions, mois), puis on recalcule les taux. On ne fait jamais la moyenne "
@@ -50,3 +63,26 @@ with st.container(key="carte-glossaire-indicateurs"):
 | **Causes des retards (TGV)** | répartition des causes des retards de **plus de 15 min** | % de chaque liaison pondéré par son nombre de retards de plus de 15 min |
 | **Durée des retards (TGV)** | répartition des trains en retard par tranche | moins de 15 min = en retard − plus de 15 min ; 15 à 30 = plus de 15 − plus de 30 ; etc. |
 """)
+
+st.markdown('<div class="rf-espace"></div>', unsafe_allow_html=True)
+
+# --- 3. La carte (seuils lus dans config.env, via carte.py) -------------------
+stable, forte = _nombre(EVOLUTION_STABLE), _nombre(EVOLUTION_FORTE)
+with st.container(key="carte-glossaire-carte"):
+    st.markdown('<div class="rf-graph-titre">La carte</div>', unsafe_allow_html=True)
+    st.markdown(f"""
+| Indicateur | Définition |
+|---|---|
+| **Fiabilité du mois** | part des trains **prévus** arrivés à l'heure (retards et annulations comptés), comparée à tous les mois du même service depuis le début des données : **Très mauvaise** = parmi les 10 % de mois les plus bas, **Mauvaise** = 10 à 35 %, **Moyenne** = 35 à 65 %, **Bonne** = 65 à 90 %, **Très bonne** = parmi les 10 % les plus hauts |
+| **Évolution sur un an** | écart, en points, de cette même part avec le même mois un an plus tôt, sur la même liaison ou région : **Stable** à moins de {stable} pt d'écart, **Forte** amélioration ou dégradation à {forte} pt ou plus |
+| **Non classée** (gris) | moins de **{VOLUME_MIN} trains prévus** dans le mois : sur si peu de trains, deux ou trois retards suffisent à changer de catégorie |
+| **Liaison** | les deux sens de circulation regroupés (Paris → Lyon et Lyon → Paris forment une seule ligne) |
+""")
+    encadre_info(
+        "<b>Méthode et limites.</b> Les données donnent seulement la gare de départ et la gare "
+        "d'arrivée : les tracés sont <b>reconstitués</b> sur le réseau ferré réel (itinéraire le plus "
+        "rapide pour le TGV, le plus direct hors lignes à grande vitesse pour les Intercités). "
+        "Un train réel peut passer ailleurs. Sur les voies communes, la liaison la <b>plus courte</b> "
+        "est dessinée au-dessus. Enfin, la régularité est publiée <b>par liaison</b> : les données ne "
+        "disent pas <b>où</b>, sur le trajet, un retard s'est produit."
+    )
