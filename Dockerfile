@@ -8,6 +8,7 @@ FROM python:3.12-slim
 #   0.0.0.0 et n'essaie pas d'ouvrir de navigateur.
 # PYTHONDONTWRITEBYTECODE / PYTHONUNBUFFERED : pas de .pyc, logs affichés tout de suite.
 ENV IN_DOCKER=1 \
+    TZ=Europe/Paris \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -15,7 +16,7 @@ ENV IN_DOCKER=1 \
 
 # curl : outil de la collecte (étape 1). Rien d'autre, pour garder l'image légère.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
+ && apt-get install -y --no-install-recommends curl ca-certificates tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 # Utilisateur sans privilèges : l'application ne tourne jamais en root.
