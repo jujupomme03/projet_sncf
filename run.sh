@@ -84,6 +84,10 @@ mkdir -p "${PROJECT_ROOT}/${LOG_DIR}"
 LOG_FILE="${PROJECT_ROOT}/${LOG_DIR}/pipeline_$(date '+%Y%m%d_%H%M%S').log"
 export LOG_FILE   # transmis aux scripts appelés : tout le monde écrit au même endroit
 
+# Python en UTF-8 partout (accents dans les logs et les fichiers, y compris sous Windows)
+export PYTHONIOENCODING=utf-8
+export PYTHONUTF8=1
+
 # =============================================================================
 # FONCTIONS
 # =============================================================================
@@ -162,6 +166,31 @@ preparer_environnement() {
   fi
 }
 
+# Pose les droits d'accès du projet (moindre privilège, jamais de 777) :
+#   dossiers 750 · fichiers 640 · scripts lancés directement 750 · données brutes 440
+# .git et le venv sont exclus (le venv contient des exécutables à garder tels quels).
+# Un échec (fichier appartenant à un autre utilisateur…) donne un WARN, pas un arrêt.
+# Sous Windows (Git Bash), chmod n'a presque pas d'effet : c'est normal.
+securiser_droits() {
+  local racine="$PROJECT_ROOT" erreurs=0
+  local exclus=( \( -path "${racine}/.git" -o -path "${racine}/${VENV_DIR}" \) -prune -o )
+
+  find "$racine" "${exclus[@]}" -type d -exec chmod 750 {} + 2>/dev/null || erreurs=1
+  find "$racine" "${exclus[@]}" -type f \
+       ! -path "${racine}/run.sh" ! -path "${racine}/scripts/collect.sh" \
+       -exec chmod 640 {} + 2>/dev/null || erreurs=1
+  chmod 750 "${racine}/run.sh" "${racine}/scripts/collect.sh" 2>/dev/null || erreurs=1
+  if [[ -d "${racine}/${RAW_DIR}" ]]; then
+    find "${racine}/${RAW_DIR}" -type f -exec chmod 440 {} + 2>/dev/null || erreurs=1
+  fi
+
+  if (( erreurs )); then
+    log_warn "Droits d'accès : certains fichiers n'ont pas pu être modifiés."
+  else
+    log_info "Droits d'accès posés : dossiers 750, fichiers 640, scripts 750, données brutes 440"
+  fi
+}
+
 # Avec --no-collect : vérifie que les données brutes existent déjà.
 verifier_donnees_brutes() {
   local dataset_id manquants=()
@@ -186,6 +215,9 @@ main() {
 
   log_step "DÉMARRAGE DU PIPELINE SNCF"
   log_info "Racine du projet : ${PROJECT_ROOT}"
+
+  # --- Droits d'accès du projet ---
+  securiser_droits
 
   # --- Étape 0 : environnement Python (venv + bibliothèques) ---
   preparer_environnement
