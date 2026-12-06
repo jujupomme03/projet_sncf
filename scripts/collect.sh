@@ -11,6 +11,10 @@
 #      dans data/raw/metadata/<dataset_id>.json. Un échec à cette étape
 #      donne un simple avertissement, sans arrêter la collecte.
 #
+# Puis les jeux de données de la carte (CARTE_DATASETS : réseau ferré, gares ;
+# REGIONS_DATASET : contours des régions), mêmes contrôles. Un échec donne un
+# avertissement : la carte garde alors les fichiers de la collecte précédente.
+#
 # Usage : bash scripts/collect.sh   (normalement appelé par run.sh)
 # =============================================================================
 set -euo pipefail
@@ -189,6 +193,43 @@ download_metadata() {
   log_info "  OK : modifié par la SNCF le ${FETCH_SUMMARY%%T*} → ${METADATA_DIR}/$(basename "$output")"
 }
 
+# Télécharge un jeu de données de la carte, en ne gardant que les colonnes utiles.
+# Renvoie 1 en cas d'échec.
+# Usage : download_carte_dataset <url_de_base> <dataset_id> <colonnes> [filtres]
+#   filtres (facultatif) : lignes à garder, "champ:valeur" séparés par des « ; »
+#   ex. "reg_area_code:FXX" ou "code_ligne:226310;type_voie:VPL"
+download_carte_dataset() {
+  local base_url="$1" dataset_id="$2" colonnes="$3" reste="${4:-}"
+  local output="${RAW_PATH}/${dataset_id}.${EXPORT_FORMAT}"
+  local url="${base_url}/${dataset_id}/exports/${EXPORT_FORMAT}?select=${colonnes}"
+  local filtre
+  while [[ -n "$reste" ]]; do          # un paramètre refine= par filtre
+    filtre="${reste%%;*}"
+    url="${url}&refine=${filtre}"
+    if [[ "$reste" == *";"* ]]; then reste="${reste#*;}"; else reste=""; fi
+  done
+
+  log_info "Téléchargement de '${dataset_id}' (carte)"
+  fetch_json "$url" "$output" count_records || return 1
+  log_info "  OK : ${FETCH_SUMMARY} enregistrements, $(du -h "$output" | cut -f1) → ${RAW_DIR}/$(basename "$output")"
+}
+
+# Télécharge tous les jeux de la carte. Un échec n'arrête pas le pipeline :
+# la carte n'est qu'un complément, elle réutilisera les fichiers déjà présents.
+download_carte() {
+  local entree dataset_id colonnes filtres
+  log_step "COLLECTE DES DONNÉES DE LA CARTE (${#CARTE_DATASETS[@]} jeux + contours des régions)"
+  for entree in "${CARTE_DATASETS[@]}"; do
+    IFS='|' read -r dataset_id colonnes filtres <<< "$entree"
+    if ! download_carte_dataset "$API_BASE_URL" "$dataset_id" "$colonnes" "$filtres"; then
+      log_warn "  Carte : '${dataset_id}' non mis à jour (la version précédente sera utilisée, si elle existe)."
+    fi
+  done
+  if ! download_carte_dataset "$REGIONS_API_BASE_URL" "$REGIONS_DATASET" "$REGIONS_COLONNES" "$REGIONS_FILTRE"; then
+    log_warn "  Carte : contours des régions non mis à jour (la version précédente sera utilisée, si elle existe)."
+  fi
+}
+
 
 # Supprime les fichiers temporaires restants (appelée automatiquement à la fin).
 cleanup() {
@@ -221,6 +262,8 @@ main() {
       log_warn "  Métadonnées non mises à jour pour '${dataset_id}' : la date SNCF affichée sera celle de la dernière collecte réussie (ou « inconnue »)."
     fi
   done
+
+  download_carte
 
   log_step "COLLECTE TERMINÉE AVEC SUCCÈS"
 }
