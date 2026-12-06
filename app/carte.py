@@ -13,11 +13,11 @@ la liaison cliquée est redessinée par-dessus, et elles sont classées sous la 
 
 Deux indicateurs au choix pour la couleur :
   - « Fiabilité du mois » : de « Très mauvaise » (rouge foncé) à « Très bonne »
-    (bleu foncé), même principe que la colonne categorie_fiabilite de la table de
+    (vert foncé), même principe que la colonne categorie_fiabilite de la table de
     base : part des trains PRÉVUS arrivés à l'heure, comparée à tous les mois du
     même type de train ;
   - « Évolution sur un an » : écart, en points, de cette même part avec le même
-    mois un an plus tôt, de « Forte dégradation » (rouge) à « Forte amélioration » (bleu).
+    mois un an plus tôt, de « Forte dégradation » (rouge) à « Forte amélioration » (vert foncé).
 Une liaison de moins de CLASSEMENT_VOLUME_MIN trains prévus n'est pas classée
 (gris clair) : sur si peu de trains, deux ou trois retards suffisent à changer de catégorie.
 
@@ -47,9 +47,9 @@ FICHIER_REGIONS = PROCESSED_DIR / "carte_regions.json"
 MODES = ["Fiabilité du mois", "Évolution sur un an"]
 CATEGORIES = ["Très mauvaise", "Mauvaise", "Moyenne", "Bonne", "Très bonne"]
 EVOLUTIONS = ["Forte dégradation", "Dégradation", "Stable", "Amélioration", "Forte amélioration"]
-# Échelle divergente rouge ↔ bleu, milieu gris, du pire au meilleur : lisible par
-# les daltoniens (vérifié : contraste entre classes voisines, avec et sans daltonisme).
-PALETTE = ["#B1011C", "#FF847D", "#767676", "#84B9F3", "#1757AC"]
+# Échelle du pire au meilleur : rouge, orange, jaune, vert clair, vert foncé (tons sobres).
+# Vérifié : classes voisines distinctes, avec et sans daltonisme (légende et infobulle nomment la classe).
+PALETTE = ["#9E2A2B", "#D9622B", "#D8B13F", "#62A87F", "#1C5F3E"]
 COULEURS = {**dict(zip(CATEGORIES, PALETTE)), **dict(zip(EVOLUTIONS, PALETTE))}
 GRIS_NON_CLASSE = "#BDB5BB"     # liaison non classée (plus clair que « Moyenne »)
 GRIS_SANS_DONNEES = "#DAD3D8"   # région sans données
@@ -649,7 +649,7 @@ def afficher_carte(df_service: pd.DataFrame, service: str, mois: pd.Timestamp, m
         _legende(service, mode, mois, df_service["date"].min(), maximum)
         deck = pdk.Deck(layers=couches, initial_view_state=VUE_FRANCE, map_style=None, tooltip=INFOBULLE)
         etat = st.pydeck_chart(deck, height=HAUTEUR_CARTE, on_select="rerun", selection_mode="single-object",
-                               key=cle, alt=f"Carte de France : {titre}, couleurs de rouge (moins bien) à bleu (mieux)")
+                               key=cle, alt=f"Carte de France : {titre}, couleurs de rouge (moins bien) à vert (mieux)")
         objet = "une liaison ou une gare" if service != "TER" else "une région"
         note = (f"Survolez {objet} pour voir ses chiffres ; cliquez dessus pour le détail sous la carte "
                 "(bouton « Clear selection », en haut à droite de la carte, pour revenir à la vue d'ensemble).")
