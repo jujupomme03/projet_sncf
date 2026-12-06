@@ -1,0 +1,26 @@
+# Ne pas copier dans l'image : inutile, recréé par le pipeline, ou secret.
+
+# Git et outils
+.git/
+.gitignore
+.gitattributes
+.vscode/
+.idea/
+
+# Environnement Python local (l'image installe ses propres bibliothèques)
+.venv/
+__pycache__/
+*.pyc
+
+# Données et logs : recréés par le pipeline (ou gardés dans un volume Docker)
+data/
+logs/
+
+# Secrets : jamais dans une image
+.env
+.streamlit/secrets.toml
+
+# Fichiers Docker eux-mêmes
+Dockerfile
+.dockerignore
+docker-compose.yml
