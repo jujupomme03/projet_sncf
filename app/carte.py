@@ -2,7 +2,7 @@
 carte.py — Carte de la régularité (page « Carte »).
 
   - Intercités et TGV : chaque liaison est dessinée sur son tracé réel (voies
-    ferrées), les deux sens regroupés ; épaisseur = nombre de trains prévus ;
+    ferrées), les deux sens regroupés, même épaisseur pour toutes ;
   - TER : publié par région seulement, donc carte des régions.
 
 Voies communes : plusieurs liaisons empruntent souvent les mêmes voies (ex. une
@@ -59,9 +59,7 @@ VOLUME_MIN = int(CONFIG.get("CLASSEMENT_VOLUME_MIN", 50))
 EVOLUTION_STABLE = float(CONFIG.get("CARTE_EVOLUTION_STABLE", 1))
 EVOLUTION_FORTE = float(CONFIG.get("CARTE_EVOLUTION_FORTE", 5))
 
-# Épaisseur des lignes (pixels) : proportionnelle à la racine du nombre de trains,
-# plafonnée pour que les lignes chargées ne deviennent pas trop épaisses
-LARGEUR_MIN, LARGEUR_MAX = 2.5, 2.5   # épaisseur unique (pixels)
+LARGEUR = 2.5   # épaisseur unique des liaisons (pixels)
 LISERE = 2.5   # liseré blanc autour des lignes (pixels)
 
 # Voies communes : comptées à partir de 10 km (on ignore les quelques kilomètres
@@ -241,24 +239,6 @@ def composantes(gare: str) -> list[str]:
     return [partie.strip() for partie in gare.split("/") if partie.strip()]
 
 
-def largeur(prevus: float, maximum: float) -> float:
-    """Épaisseur d'une ligne (pixels) selon son nombre de trains prévus."""
-    if maximum <= 0:
-        return LARGEUR_MIN
-    return round(LARGEUR_MIN + (LARGEUR_MAX - LARGEUR_MIN) * math.sqrt(prevus / maximum), 1)
-
-
-def valeurs_legende_epaisseur(maximum: float) -> list[int]:
-    """Trois nombres ronds de trains pour illustrer les épaisseurs (ex. 200, 500, 2 000)."""
-    ronds = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]
-    valeurs = []
-    for part in (0.1, 0.35, 1.0):
-        valeur = max([r for r in ronds if r <= maximum * part] or [ronds[0]])
-        if valeur not in valeurs:
-            valeurs.append(valeur)
-    return valeurs
-
-
 # --- Voies communes ------------------------------------------------------------
 
 def usagers_par_troncon(relations: pd.DataFrame, traces: dict) -> dict[str, list[str]]:
@@ -352,12 +332,11 @@ def _rang(classe: str | None, mode: str) -> int:
 # =============================================================================
 
 def preparer_liaisons(relations: pd.DataFrame, traces: dict, voies_communes: dict, sens: dict,
-                      mode: str, mois: pd.Timestamp, maximum: float,
+                      mode: str, mois: pd.Timestamp,
                       focus: set[str] | None = None) -> list:
     """Une « feature » GeoJSON par liaison : son tracé complet, d'une seule couleur.
 
     sens : (gare_a, gare_b) → [(départ, arrivée, régularité)] pour le détail par sens.
-    maximum : plus grand nombre de trains d'une liaison ce mois-ci (échelle des épaisseurs).
     focus : liaisons mises en avant après un clic (les autres sont estompées) ; None = aucune.
     Ordre de dessin : non classées dessous, la pire classe au-dessus (là où les tracés se superposent).
     """
@@ -385,7 +364,7 @@ def preparer_liaisons(relations: pd.DataFrame, traces: dict, voies_communes: dic
                 "ligne4": " ".join(c for c in complements if c),
                 "couleur": _rgba(COULEURS.get(classe, GRIS_NON_CLASSE),
                                  ALPHA_LIGNES if focus is None or identifiant in focus else ALPHA_ESTOMPE),
-                "largeur": largeur(g["trains_prevus"], maximum),
+                "largeur": LARGEUR,
                 "rang": _rang(classe, mode),
                 "longueur": trace["longueur_km"],
             },
@@ -513,8 +492,8 @@ def _echantillon(fond: str, surface: bool, hauteur: float = 6) -> str:
             f'background:{fond};margin-right:6px;vertical-align:middle"></span>')
 
 
-def _legende(service: str, mode: str, mois: pd.Timestamp, debut_historique: pd.Timestamp, maximum: float) -> None:
-    """Légende des couleurs (et des épaisseurs pour les liaisons) + explication de l'indicateur."""
+def _legende(service: str, mode: str, mois: pd.Timestamp, debut_historique: pd.Timestamp) -> None:
+    """Légende des couleurs + explication de l'indicateur."""
     surface = service == "TER"
     if mode == MODES[0]:
         libelles = CATEGORIES
@@ -599,7 +578,6 @@ def afficher_carte(df_service: pd.DataFrame, service: str, mois: pd.Timestamp, m
 
     if service == "TER":
         groupes = comparer_et_classer(lignes_mois, lignes_n1, ["region"], seuils)
-        maximum = groupes["trains_prevus"].max()
         couches = couches_regions(groupes, contours, mois, mode)
         titre = f"{nom_indicateur} du TER par région" + (f" · {mois_fr(mois)}" if mode == MODES[0] else "")
     else:
@@ -607,7 +585,6 @@ def afficher_carte(df_service: pd.DataFrame, service: str, mois: pd.Timestamp, m
         lignes_n1 = avec_paire(lignes_n1) if not lignes_n1.empty else lignes_n1
         groupes = comparer_et_classer(lignes_mois, lignes_n1, ["gare_a", "gare_b"], seuils)
         groupes = groupes.assign(liaison=groupes["gare_a"] + " ↔ " + groupes["gare_b"])
-        maximum = groupes["trains_prevus"].max()   # avant le filtre : même échelle quel que soit le filtre
         if gares_choisies is not None:
             choisies = set(gares_choisies)
             groupes = groupes[[a in choisies or b in choisies for a, b in zip(groupes["gare_a"], groupes["gare_b"])]]
@@ -631,7 +608,7 @@ def afficher_carte(df_service: pd.DataFrame, service: str, mois: pd.Timestamp, m
             noms = set(gares.index[gares["nom_officiel"] == _identifiant(clic["gares"][0])])
             focus = {f"{a} ↔ {b}" for a, b in zip(groupes["gare_a"], groupes["gare_b"])
                      if noms & set(composantes(a) + composantes(b))}
-        features = preparer_liaisons(groupes, traces, voies_communes, sens, mode, mois, maximum, focus)
+        features = preparer_liaisons(groupes, traces, voies_communes, sens, mode, mois, focus)
         proprietes = {f["properties"]["id"]: f["properties"] for f in features}
         liseres = liseres_troncons(usagers, geometries, proprietes)
 
@@ -654,7 +631,7 @@ def afficher_carte(df_service: pd.DataFrame, service: str, mois: pd.Timestamp, m
 
     with st.container(key="carte-geographie"):
         st.markdown(f'<div class="rf-graph-titre">{titre}</div>', unsafe_allow_html=True)
-        _legende(service, mode, mois, df_service["date"].min(), maximum)
+        _legende(service, mode, mois, df_service["date"].min())
         deck = pdk.Deck(layers=couches, initial_view_state=VUE_FRANCE, map_style=None, tooltip=INFOBULLE)
         etat = st.pydeck_chart(deck, height=HAUTEUR_CARTE, on_select="rerun", selection_mode="single-object",
                                key=cle, alt=f"Carte de France : {titre}, couleurs de rouge (moins bien) à vert (mieux)")
