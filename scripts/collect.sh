@@ -209,6 +209,12 @@ download_carte_dataset() {
     if [[ "$reste" == *";"* ]]; then reste="${reste#*;}"; else reste=""; fi
   done
 
+  # Référentiel déjà présent : on ne le retélécharge que si --maj-carte (FORCER_CARTE=1).
+  if [[ -s "$output" && "${FORCER_CARTE:-0}" != "1" ]]; then
+    log_info "'${dataset_id}' (carte) déjà présent, non retéléchargé (--maj-carte pour le mettre à jour)"
+    return 0
+  fi
+
   log_info "Téléchargement de '${dataset_id}' (carte)"
   fetch_json "$url" "$output" count_records || return 1
   log_info "  OK : ${FETCH_SUMMARY} enregistrements, $(du -h "$output" | cut -f1) → ${RAW_DIR}/$(basename "$output")"

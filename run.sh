@@ -4,12 +4,16 @@
 # run.sh — Point d'entrée unique du pipeline SNCF (chef d'orchestre)
 #
 # Enchaîne les étapes du pipeline :
+#   0. Environnement Python         (venv + bibliothèques, créé s'il manque)
 #   1. Collecte des données brutes  (Bash + curl)   → scripts/collect.sh
 #   2. Prétraitement                (Python/pandas) → src/preprocess.py
 #   2 bis. Données de la carte      (Python)        → src/preparer_carte.py
-#   3. Indicateurs + dashboard      (Streamlit)     → app/app.py
+#   3. Dashboard                    (Streamlit)     → app/app.py
 #
-# Usage : bash run.sh   ou   ./run.sh
+# Usage : bash run.sh [options]   ou   ./run.sh [options]
+#   --no-collect   ne retélécharge pas les données (réutilise data/raw/)
+#   --maj-carte    retélécharge aussi les référentiels de la carte
+#   -h, --help     affiche l'aide
 # =============================================================================
 set -euo pipefail
 # Droits par défaut des fichiers créés (640) et dossiers (750) : moindre privilège
@@ -19,6 +23,44 @@ umask 027
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC2034  # LOG_TAG est utilisée par les fonctions de utils.sh
 LOG_TAG="run"
+
+# =============================================================================
+# OPTIONS (lues avant tout le reste : --help ne doit rien lancer)
+# =============================================================================
+
+afficher_aide() {
+  cat <<'AIDE'
+Pipeline SNCF : collecte → prétraitement → carte → dashboard.
+
+Usage : bash run.sh [options]   ou   ./run.sh [options]
+
+Options :
+  --no-collect   Ne retélécharge pas les données : réutilise celles de data/raw/
+                 (plus rapide pour relancer le dashboard).
+  --maj-carte    Retélécharge aussi les référentiels de la carte (réseau ferré,
+                 gares, contours des régions). Par défaut, ils ne sont téléchargés
+                 que s'ils manquent : ils changent très rarement.
+  -h, --help     Affiche cette aide.
+
+Le dashboard s'ouvre ensuite sur http://localhost:8501 (Ctrl+C pour l'arrêter).
+AIDE
+}
+
+COLLECTE=1
+FORCER_CARTE=0
+for option in "$@"; do
+  case "$option" in
+    --no-collect) COLLECTE=0 ;;
+    --maj-carte)  FORCER_CARTE=1 ;;
+    -h|--help)    afficher_aide; exit 0 ;;
+    *)
+      echo "Option inconnue : ${option}" >&2
+      echo "" >&2
+      afficher_aide >&2
+      exit 2
+      ;;
+  esac
+done
 
 # --- Chargement des fonctions de log et de la configuration -------------------
 # shellcheck source=scripts/utils.sh
@@ -30,15 +72,17 @@ if [[ ! -f "${PROJECT_ROOT}/config/config.env" ]]; then
 fi
 # shellcheck source=config/config.env
 source "${PROJECT_ROOT}/config/config.env"
+# Valeurs par défaut si config.env ne les définit pas
+: "${VENV_DIR:=.venv}" "${PYTHON_VERSION_MIN:=3.12}"
 
-# Dossiers transmis aux scripts Python (ils ne lisent pas config.env eux-mêmes)
-export RAW_DIR PROCESSED_DIR LOG_DIR
+# Paramètres transmis aux scripts appelés (les scripts Python ne lisent pas config.env)
+export RAW_DIR METADATA_DIR PROCESSED_DIR LOG_DIR
+export FORCER_CARTE   # lu par collect.sh : 1 = retélécharger les référentiels de la carte
 
 # --- Fichier de log unique pour toute cette exécution -------------------------
 mkdir -p "${PROJECT_ROOT}/${LOG_DIR}"
 LOG_FILE="${PROJECT_ROOT}/${LOG_DIR}/pipeline_$(date '+%Y%m%d_%H%M%S').log"
 export LOG_FILE   # transmis aux scripts appelés : tout le monde écrit au même endroit
-
 
 # =============================================================================
 # FONCTIONS
@@ -118,6 +162,20 @@ preparer_environnement() {
   fi
 }
 
+# Avec --no-collect : vérifie que les données brutes existent déjà.
+verifier_donnees_brutes() {
+  local dataset_id manquants=()
+  for dataset_id in "${DATASETS[@]}"; do
+    if [[ ! -s "${PROJECT_ROOT}/${RAW_DIR}/${dataset_id}.${EXPORT_FORMAT}" ]]; then
+      manquants+=("$dataset_id")
+    fi
+  done
+  if (( ${#manquants[@]} > 0 )); then
+    log_error "--no-collect : données brutes absentes (${manquants[*]}). Relancez sans --no-collect."
+    exit 1
+  fi
+  log_info "--no-collect : collecte sautée, données de ${RAW_DIR}/ réutilisées"
+}
 
 # =============================================================================
 # PROGRAMME PRINCIPAL
@@ -133,7 +191,12 @@ main() {
   preparer_environnement
 
   # --- Étape 1 : collecte (Bash) ---
-  if ! bash "${PROJECT_ROOT}/scripts/collect.sh"; then
+  if (( COLLECTE == 0 )); then
+    if (( FORCER_CARTE == 1 )); then
+      log_warn "--maj-carte ignorée : elle n'a pas d'effet avec --no-collect."
+    fi
+    verifier_donnees_brutes
+  elif ! bash "${PROJECT_ROOT}/scripts/collect.sh"; then
     log_error "Étape 1 (collecte) en échec : arrêt du pipeline."
     exit 1
   fi
@@ -170,4 +233,4 @@ main() {
        --browser.gatherUsageStats false
 }
 
-main "$@"
+main
