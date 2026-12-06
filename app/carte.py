@@ -61,7 +61,7 @@ EVOLUTION_FORTE = float(CONFIG.get("CARTE_EVOLUTION_FORTE", 5))
 
 # Épaisseur des lignes (pixels) : proportionnelle à la racine du nombre de trains,
 # plafonnée pour que les lignes chargées ne deviennent pas trop épaisses
-LARGEUR_MIN, LARGEUR_MAX = 2.0, 6.0
+LARGEUR_MIN, LARGEUR_MAX = 2.5, 2.5   # épaisseur unique (pixels)
 LISERE = 2.5   # liseré blanc autour des lignes (pixels)
 
 # Voies communes : comptées à partir de 10 km (on ignore les quelques kilomètres
@@ -69,6 +69,7 @@ LISERE = 2.5   # liseré blanc autour des lignes (pixels)
 VOIES_COMMUNES_MIN_KM = 10
 # Après un clic : liaisons non concernées estompées (opacité sur 255)
 ALPHA_ESTOMPE = 60
+ALPHA_LIGNES = 190   # légère transparence des liaisons (sur 255) : les lignes superposées se devinent
 
 # Vue de départ : la France métropolitaine entière. Zoom maximal : échelle régionale
 # (1 pixel ≈ 200 m), cohérent avec la précision des tracés (SIMPLIFICATION_M de l'étape 2 bis).
@@ -383,12 +384,16 @@ def preparer_liaisons(relations: pd.DataFrame, traces: dict, voies_communes: dic
                 "id": identifiant, "titre": identifiant, **textes_indicateur(g, mode, mois, ", deux sens confondus"),
                 "ligne4": " ".join(c for c in complements if c),
                 "couleur": _rgba(COULEURS.get(classe, GRIS_NON_CLASSE),
-                                 255 if focus is None or identifiant in focus else ALPHA_ESTOMPE),
+                                 ALPHA_LIGNES if focus is None or identifiant in focus else ALPHA_ESTOMPE),
                 "largeur": largeur(g["trains_prevus"], maximum),
                 "rang": _rang(classe, mode),
+                "longueur": trace["longueur_km"],
             },
         })
-    features.sort(key=lambda f: f["properties"]["rang"])
+    # La plus courte au-dessus : elle ne recouvre qu'une petite portion des voies communes,
+    # et les liaisons longues restent visibles là où elles roulent seules.
+    # À longueur égale, la moins bonne passe devant.
+    features.sort(key=lambda f: (-f["properties"]["longueur"], f["properties"]["rang"]))
     return features
 
 
@@ -405,20 +410,26 @@ def liseres_troncons(usagers: dict[str, list[str]], geometries: dict[str, list],
     return liseres
 
 
-def mise_en_evidence(trace: dict, couleur: list[int], epaisseur: float) -> list[pdk.Layer]:
-    """Tracé de la liaison cliquée, cerné de foncé, par-dessus les autres.
+def mise_en_evidence(traces_choisies: list[dict], couleurs: list[list[int]],
+                     epaisseurs: list[float]) -> list[pdk.Layer]:
+    """Liaison(s) mises en avant après un clic (une liaison, ou toutes celles d'une gare) :
+    redessinées par-dessus les autres, cernées de foncé.
 
     Couches GeoJSON non cliquables : Streamlit ne les estompe pas pendant une sélection.
     """
-    feature = [{"type": "Feature", "properties": {},
-                "geometry": {"type": "MultiLineString", "coordinates": trace["traces"]}}]
+    contours, lignes = [], []
+    for trace, couleur, epaisseur in zip(traces_choisies, couleurs, epaisseurs):
+        geometrie = {"type": "MultiLineString", "coordinates": trace["traces"]}
+        contours.append({"type": "Feature", "properties": {"largeur": epaisseur + 4}, "geometry": geometrie})
+        lignes.append({"type": "Feature", "properties": {"largeur": epaisseur + 1, "couleur": couleur},
+                       "geometry": geometrie})
     return [
-        pdk.Layer("GeoJsonLayer", id="evidence_contour", data=feature, stroked=True, filled=False,
-                  get_line_color=[31, 31, 31, 200], get_line_width=epaisseur + 4, line_width_units=PIXELS,
+        pdk.Layer("GeoJsonLayer", id="evidence_contour", data=contours, stroked=True, filled=False,
+                  get_line_color=[31, 31, 31, 200], get_line_width="properties.largeur", line_width_units=PIXELS,
                   line_cap_rounded=True, line_joint_rounded=True, pickable=False),
-        pdk.Layer("GeoJsonLayer", id="evidence", data=feature, stroked=True, filled=False,
-                  get_line_color=couleur, get_line_width=epaisseur + 1, line_width_units=PIXELS,
-                  line_cap_rounded=True, line_joint_rounded=True, pickable=False),
+        pdk.Layer("GeoJsonLayer", id="evidence", data=lignes, stroked=True, filled=False,
+                  get_line_color="properties.couleur", get_line_width="properties.largeur",
+                  line_width_units=PIXELS, line_cap_rounded=True, line_joint_rounded=True, pickable=False),
     ]
 
 
@@ -517,15 +528,6 @@ def _legende(service: str, mode: str, mois: pd.Timestamp, debut_historique: pd.T
     if not surface:
         elements.append(f'<span style="white-space:nowrap">{_echantillon(GRIS_NON_CLASSE, False)}Non classée</span>')
     lignes_html = f'<div style="margin:0.5rem 0 0.2rem;font-size:0.88rem;line-height:1.9">{"".join(elements)}</div>'
-    if not surface:
-        epaisseurs = "".join(
-            f'<span style="margin-right:16px;white-space:nowrap">'
-            f'{_echantillon("#767676", False, hauteur=largeur(v, maximum))}{entier(v)}</span>'
-            for v in valeurs_legende_epaisseur(maximum)
-        )
-        lignes_html += (f'<div style="font-size:0.88rem;margin-bottom:0.2rem">'
-                        f'<span style="margin-right:12px">Épaisseur = trains prévus dans le mois (deux sens) :</span>'
-                        f'{epaisseurs}</div>')
     st.markdown(lignes_html, unsafe_allow_html=True)
 
     perimetres = "toutes les régions" if surface else "toutes les liaisons"
@@ -542,7 +544,7 @@ def _legende(service: str, mode: str, mois: pd.Timestamp, debut_historique: pd.T
         note += (f" Non classée (gris clair) : moins de {VOLUME_MIN} trains prévus"
                  + (" ce mois-ci" if mode == MODES[0] else " sur l'un des deux mois, ou liaison absente un an plus tôt")
                  + ", trop peu pour que la couleur soit fiable. Plusieurs liaisons empruntent souvent les mêmes "
-                 "voies (ex. LGV Paris–Lyon) : on voit alors la moins bonne, dessinée au-dessus. Cliquez sur une "
+                 "voies (ex. LGV Paris–Lyon) : la plus courte est dessinée au-dessus, et les plus longues restent visibles là où elles roulent seules. Cliquez sur une "
                  "liaison pour voir l'état de toutes celles qui passent par ses voies.")
     st.markdown(f'<div class="rf-graph-note">{note}</div>', unsafe_allow_html=True)
 
@@ -633,12 +635,18 @@ def afficher_carte(df_service: pd.DataFrame, service: str, mois: pd.Timestamp, m
         proprietes = {f["properties"]["id"]: f["properties"] for f in features}
         liseres = liseres_troncons(usagers, geometries, proprietes)
 
-        # Liaison cliquée : redessinée par-dessus, cernée de foncé
-        evidence = None
+        # Liaison cliquée, ou liaisons de la gare cliquée : redessinées par-dessus, cernées de foncé
         if liaison_cliquee in proprietes:
-            gare_a, gare_b = liaison_cliquee.split(" ↔ ")
-            evidence = mise_en_evidence(traces[(gare_a, gare_b)], proprietes[liaison_cliquee]["couleur"][:3] + [255],
-                                        proprietes[liaison_cliquee]["largeur"])
+            choisies = [liaison_cliquee]
+        elif clic.get("gares"):
+            choisies = sorted(l for l in focus if l in proprietes)
+        else:
+            choisies = []
+        evidence = mise_en_evidence(
+            [traces[tuple(l.split(" ↔ "))] for l in choisies],
+            [proprietes[l]["couleur"][:3] + [255] for l in choisies],
+            [proprietes[l]["largeur"] for l in choisies],
+        ) if choisies else None
         couches = couches_liaisons(features, liseres, points_gares(groupes, traces, gares, service, mois), evidence)
         titre = f"{nom_indicateur} des liaisons {service}" + (f" · {mois_fr(mois)}" if mode == MODES[0] else "")
         a_un_trace = [(a, b) in traces for a, b in zip(groupes["gare_a"], groupes["gare_b"])]
