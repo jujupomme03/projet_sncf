@@ -35,11 +35,13 @@ log_step()  { _log "STEP " "========== $* =========="; }      # début / fin d'u
 
 # Trouve un Python fonctionnel, celui du venv en priorité.
 # Résultat stocké dans la variable PYTHON_BIN.
-# Nécessite PROJECT_ROOT (défini par le script qui charge ce fichier).
+# Nécessite PROJECT_ROOT (défini par le script qui charge ce fichier) ;
+# VENV_DIR vient de config.env (par défaut : .venv).
 find_python() {
+  local venv="${PROJECT_ROOT}/${VENV_DIR:-.venv}"
   local candidate
-  for candidate in "${PROJECT_ROOT}/.venv/Scripts/python" \
-                   "${PROJECT_ROOT}/.venv/bin/python" \
+  for candidate in "${venv}/Scripts/python" \
+                   "${venv}/bin/python" \
                    python3 \
                    python; do
     if "$candidate" -c "import sys" >/dev/null 2>&1; then

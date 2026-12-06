@@ -39,6 +39,86 @@ mkdir -p "${PROJECT_ROOT}/${LOG_DIR}"
 LOG_FILE="${PROJECT_ROOT}/${LOG_DIR}/pipeline_$(date '+%Y%m%d_%H%M%S').log"
 export LOG_FILE   # transmis aux scripts appelés : tout le monde écrit au même endroit
 
+
+# =============================================================================
+# FONCTIONS
+# =============================================================================
+
+# Empreinte d'un fichier (sha256), pour savoir s'il a changé depuis la dernière fois.
+empreinte() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1   # macOS
+  fi
+}
+
+# Affiche le chemin du Python du venv s'il existe et fonctionne (code retour 1 sinon).
+python_du_venv() {
+  local candidat
+  for candidat in "${PROJECT_ROOT}/${VENV_DIR}/Scripts/python" "${PROJECT_ROOT}/${VENV_DIR}/bin/python"; do
+    if "$candidat" -c "import sys" >/dev/null 2>&1; then
+      echo "$candidat"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Étape 0 : prépare l'environnement Python et définit PYTHON_BIN.
+#  - Dans Docker (IN_DOCKER=1) : bibliothèques installées dans l'image, pas de venv.
+#  - Sinon : crée le venv s'il manque (Python >= PYTHON_VERSION_MIN), puis installe
+#    requirements.txt seulement s'il a changé depuis la dernière installation
+#    (empreinte gardée dans le venv).
+preparer_environnement() {
+  if [[ "${IN_DOCKER:-0}" == "1" ]]; then
+    find_python
+    log_info "Docker : Python de l'image (${PYTHON_BIN}), pas d'environnement virtuel"
+    return 0
+  fi
+
+  local requirements="${PROJECT_ROOT}/requirements.txt"
+  local fichier_empreinte="${PROJECT_ROOT}/${VENV_DIR}/.requirements.sha256"
+  local python_systeme="" candidat
+
+  if ! python_du_venv >/dev/null; then
+    for candidat in python3 python; do
+      if "$candidat" -c "import sys; sys.exit(0 if sys.version_info >= tuple(map(int, '${PYTHON_VERSION_MIN}'.split('.'))) else 1)" \
+           >/dev/null 2>&1; then
+        python_systeme="$candidat"
+        break
+      fi
+    done
+    if [[ -z "$python_systeme" ]]; then
+      log_error "Python ${PYTHON_VERSION_MIN} ou plus récent introuvable (python3 / python). Installez-le puis relancez."
+      exit 1
+    fi
+    log_info "Création de l'environnement virtuel ${VENV_DIR} ($("$python_systeme" --version 2>&1))"
+    if ! "$python_systeme" -m venv "${PROJECT_ROOT}/${VENV_DIR}"; then
+      log_error "Impossible de créer l'environnement virtuel ${VENV_DIR}."
+      exit 1
+    fi
+  fi
+
+  if ! PYTHON_BIN="$(python_du_venv)"; then
+    log_error "Environnement virtuel ${VENV_DIR} inutilisable : supprimez-le puis relancez."
+    exit 1
+  fi
+
+  if [[ ! -f "$fichier_empreinte" || "$(cat "$fichier_empreinte")" != "$(empreinte "$requirements")" ]]; then
+    log_info "Installation des bibliothèques (requirements.txt), quelques minutes la première fois..."
+    if ! "$PYTHON_BIN" -m pip install --quiet --disable-pip-version-check -r "$requirements"; then
+      log_error "Échec de l'installation des bibliothèques (voir le message de pip ci-dessus)."
+      exit 1
+    fi
+    empreinte "$requirements" > "$fichier_empreinte"
+    log_info "Bibliothèques installées"
+  else
+    log_info "Environnement Python à jour (${VENV_DIR}, requirements.txt inchangé)"
+  fi
+}
+
+
 # =============================================================================
 # PROGRAMME PRINCIPAL
 # =============================================================================
@@ -49,6 +129,9 @@ main() {
   log_step "DÉMARRAGE DU PIPELINE SNCF"
   log_info "Racine du projet : ${PROJECT_ROOT}"
 
+  # --- Étape 0 : environnement Python (venv + bibliothèques) ---
+  preparer_environnement
+
   # --- Étape 1 : collecte (Bash) ---
   if ! bash "${PROJECT_ROOT}/scripts/collect.sh"; then
     log_error "Étape 1 (collecte) en échec : arrêt du pipeline."
@@ -56,7 +139,6 @@ main() {
   fi
 
   # --- Étape 2 : prétraitement (Python) ---
-  find_python
   if ! "$PYTHON_BIN" "${PROJECT_ROOT}/src/preprocess.py"; then
     log_error "Étape 2 (prétraitement) en échec : arrêt du pipeline."
     exit 1
