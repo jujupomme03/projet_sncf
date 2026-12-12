@@ -126,12 +126,4 @@ projet_sncf/
 | Contours des régions | IGN, INSEE, via [Opendatasoft](https://public.opendatasoft.com/explore/dataset/georef-france-region/) | Licence Ouverte 2.0 |
 | Fond de carte | © OpenStreetMap contributors, © CARTO | ODbL / conditions CARTO |
 
-Projet étudiant, sans lien officiel avec la SNCF.
-
-## Limites connues
-
-- **Intercités** : plus publié par la SNCF depuis mai 2026.
-- **TER** : publié par région uniquement, pas par ligne ni par gare.
-- **Seuils de retard différents** selon le service (5, 10 ou 15 min) : TER, TGV et
-  Intercités ne se comparent pas directement.
-- **Tracés de la carte** reconstitués sur le réseau réel, pas les itinéraires officiels.
+Projet étudiant, sans lien officiel avec la SNCF.S
