@@ -10,6 +10,9 @@ services:
     # Petit processus init : Ctrl+C et « docker compose down » arrêtent
     # Streamlit proprement et immédiatement.
     init: true
+    environment:
+      # Port côté ordinateur, pour que le conteneur affiche la bonne adresse.
+      PORT_HOTE: ${STREAMLIT_PORT:-8501}
     ports:
       # 127.0.0.1 : dashboard accessible depuis cet ordinateur uniquement.
       # Port côté ordinateur modifiable : STREAMLIT_PORT=8502 docker compose up

@@ -80,9 +80,15 @@ source "${PROJECT_ROOT}/config/config.env"
 if [[ "${IN_DOCKER:-0}" == "1" ]]; then
   ADRESSE_ECOUTE="0.0.0.0"     # joignable depuis l'extérieur du conteneur (port publié par Docker)
   SANS_NAVIGATEUR="true"       # pas de navigateur dans un conteneur
+  # Adresse affichée par Streamlit : celle à ouvrir sur l'ordinateur hôte
+  # (sinon il affiche aussi l'IP interne du conteneur et l'IP publique, injoignables).
+  # PORT_HOTE : port publié côté ordinateur, transmis par docker-compose.yml.
+  ADRESSE_AFFICHEE=(--browser.serverAddress localhost
+                    --browser.serverPort "${PORT_HOTE:-$STREAMLIT_PORT}")
 else
   ADRESSE_ECOUTE="localhost"   # joignable depuis cet ordinateur uniquement
   SANS_NAVIGATEUR="false"      # Streamlit ouvre le navigateur tout seul
+  ADRESSE_AFFICHEE=()
 fi
 
 # Paramètres transmis aux scripts appelés (les scripts Python ne lisent pas config.env)
@@ -299,7 +305,7 @@ main() {
   fi
   log_step "ÉTAPE 3 : DASHBOARD"
   if [[ "$SANS_NAVIGATEUR" == "true" ]]; then
-    log_info "Dashboard sur le port ${STREAMLIT_PORT} (Ctrl+C pour arrêter)."
+    log_info "Dashboard sur http://localhost:${PORT_HOTE:-$STREAMLIT_PORT} (Ctrl+C pour arrêter)."
   else
     log_info "Ouverture du navigateur sur http://localhost:${STREAMLIT_PORT} (Ctrl+C pour arrêter)."
     log_info "S'il ne s'ouvre pas tout seul, copiez cette adresse dans votre navigateur."
@@ -314,7 +320,8 @@ main() {
        --server.address "$ADRESSE_ECOUTE" \
        --server.headless "$SANS_NAVIGATEUR" \
        --server.showEmailPrompt false \
-       --browser.gatherUsageStats false
+       --browser.gatherUsageStats false \
+       ${ADRESSE_AFFICHEE[@]+"${ADRESSE_AFFICHEE[@]}"}
 }
 
 main
