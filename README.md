@@ -38,12 +38,24 @@ s'arrête dès le début avec un message clair.
 
 ## Lancement avec Docker
 
+Docker (Docker Desktop sous Windows / macOS) doit être lancé. Depuis le dossier du projet :
+
 ```bash
 docker compose up --build      # Ctrl + C pour arrêter
 ```
 
 Dashboard sur **http://localhost:8501**. Les données sont gardées entre deux
-lancements (volumes Docker). `docker compose down -v` efface tout, données comprises.
+lancements (volumes Docker).
+
+| Commande | Effet |
+|---|---|
+| `docker compose up --build -d` | Lance en arrière-plan |
+| `docker compose logs -f` | Suit les logs (mode arrière-plan) |
+| `docker compose down` | Arrête et supprime le conteneur (données gardées) |
+| `docker compose down -v` | Efface tout, données comprises |
+
+Autre port : `STREAMLIT_PORT=8502 docker compose up --build` (Bash) ou
+`$env:STREAMLIT_PORT=8502; docker compose up --build` (PowerShell).
 
 ---
 
