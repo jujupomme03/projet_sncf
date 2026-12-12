@@ -193,9 +193,9 @@ securiser_droits() {
 
   find "$racine" "${exclus[@]}" -type d -exec chmod 750 {} + 2>/dev/null || erreurs=1
   find "$racine" "${exclus[@]}" -type f \
-       ! -path "${racine}/run.sh" ! -path "${racine}/scripts/collect.sh" \
+       ! -path "${racine}/run.sh" \
        -exec chmod 640 {} + 2>/dev/null || erreurs=1
-  chmod 750 "${racine}/run.sh" "${racine}/scripts/collect.sh" 2>/dev/null || erreurs=1
+  chmod 750 "${racine}/run.sh" 2>/dev/null || erreurs=1
   if [[ -d "${racine}/${RAW_DIR}" ]]; then
     find "${racine}/${RAW_DIR}" -type f -exec chmod 440 {} + 2>/dev/null || erreurs=1
   fi

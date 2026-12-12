@@ -10,6 +10,8 @@
 #   4. télécharge aussi ses métadonnées (date de mise à jour par la SNCF)
 #      dans data/raw/metadata/<dataset_id>.json. Un échec à cette étape
 #      donne un simple avertissement, sans arrêter la collecte.
+# Avec COLLECTE_PARALLELE=1 (config.env), ces jeux sont téléchargés en même
+# temps (un job par jeu) ; avec 0, l'un après l'autre.
 #
 # Puis les jeux de données de la carte (CARTE_DATASETS : réseau ferré, gares ;
 # REGIONS_DATASET : contours des régions), mêmes contrôles. Un échec donne un
@@ -193,6 +195,97 @@ download_metadata() {
   log_info "  OK : modifié par la SNCF le ${FETCH_SUMMARY%%T*} → ${METADATA_DIR}/$(basename "$output")"
 }
 
+# Télécharge un jeu de régularité puis ses métadonnées. Renvoie 1 si le jeu
+# lui-même échoue ; un échec des métadonnées ne donne qu'un avertissement.
+# Usage : collecter_jeu "regularite-mensuelle-ter"
+collecter_jeu() {
+  local dataset_id="$1"
+  download_dataset "$dataset_id" || return 1
+  # Les métadonnées sont un complément : un échec ne bloque pas le pipeline.
+  if ! download_metadata "$dataset_id"; then
+    log_warn "  Métadonnées non mises à jour pour '${dataset_id}' : la date SNCF affichée sera celle de la dernière collecte réussie (ou « inconnue »)."
+  fi
+}
+
+# Nom court d'un jeu, affiché dans les logs de la collecte parallèle.
+libelle_jeu() {
+  case "$1" in
+    *intercites*) echo "Intercités" ;;
+    *tgv*)        echo "TGV" ;;
+    *ter*)        echo "TER" ;;
+    *)            echo "$1" ;;
+  esac
+}
+
+# Collecte séquentielle (COLLECTE_PARALLELE=0) : un jeu après l'autre,
+# arrêt au premier échec.
+collecter_en_sequence() {
+  local dataset_id
+  for dataset_id in "${DATASETS[@]}"; do
+    if ! collecter_jeu "$dataset_id"; then
+      log_error "Collecte interrompue : échec sur '${dataset_id}'."
+      return 1
+    fi
+  done
+}
+
+# Recopie la sortie du job n° $1 : terminal (logs + messages de curl), puis log principal.
+recopier_logs_job() {
+  if [[ -s "${DOSSIER_JOBS}/$1.err" ]]; then cat "${DOSSIER_JOBS}/$1.err" >&2; fi
+  # shellcheck disable=SC2031  # LOG_FILE du script principal (inchangé par les jobs)
+  if [[ -s "${DOSSIER_JOBS}/$1.log" ]]; then cat "${DOSSIER_JOBS}/$1.log" >> "$LOG_FILE"; fi
+  JOBS_RECOPIES=$(( $1 + 1 ))
+}
+
+# Collecte parallèle (COLLECTE_PARALLELE=1) : un job en arrière-plan par jeu.
+#  - Chaque job écrit ses logs dans un fichier à part (DOSSIER_JOBS), avec le nom
+#    du jeu dans chaque ligne ; ils sont recopiés d'un bloc dans le log principal
+#    (et le terminal) quand le job se termine : les lignes ne se mélangent pas.
+#  - Le code retour de chaque job est lu avec « wait <pid> », un job après l'autre.
+#  - Si au moins un jeu échoue, la fonction renvoie 1 (le pipeline s'arrête).
+#    Les jeux réussis sont tout de même enregistrés, comme en séquentiel.
+collecter_en_parallele() {
+  local i code
+  JOBS_RECOPIES=0
+  local echecs=()
+
+  DOSSIER_JOBS="$(mktemp -d "${PROJECT_ROOT}/${LOG_DIR}/.collecte.XXXXXX")" || {
+    log_error "Impossible de créer le dossier temporaire des logs de la collecte."
+    return 1
+  }
+  log_info "Téléchargement en parallèle des ${#DATASETS[@]} jeux (COLLECTE_PARALLELE=1) : les logs de chaque jeu s'affichent d'un bloc quand il est terminé"
+
+  # set -m : chaque job a son propre groupe de processus. En cas d'arrêt
+  # (Ctrl+C, erreur), cleanup arrête tout le groupe, curl compris : aucun
+  # téléchargement ne continue en arrière-plan après la fin du script.
+  set -m
+  for i in "${!DATASETS[@]}"; do
+    (
+      # shellcheck disable=SC2030  # voulu : LOG_FILE propre au job (sous-shell)
+      LOG_TAG="${LOG_TAG}:$(libelle_jeu "${DATASETS[$i]}")"
+      LOG_FILE="${DOSSIER_JOBS}/${i}.log"
+      collecter_jeu "${DATASETS[$i]}"
+    ) 2> "${DOSSIER_JOBS}/${i}.err" &
+    PIDS_JOBS+=("$!")
+  done
+  set +m
+
+  for i in "${!DATASETS[@]}"; do
+    if wait "${PIDS_JOBS[$i]}"; then code=0; else code=$?; fi
+    recopier_logs_job "$i"
+    if (( code != 0 )); then
+      log_error "Échec sur '${DATASETS[$i]}' ($(libelle_jeu "${DATASETS[$i]}"), code retour ${code})."
+      echecs+=("'${DATASETS[$i]}'")
+    fi
+  done
+  PIDS_JOBS=()
+
+  if (( ${#echecs[@]} > 0 )); then
+    log_error "Collecte interrompue : échec sur ${echecs[*]} (${#echecs[@]} jeu(x) sur ${#DATASETS[@]})."
+    return 1
+  fi
+}
+
 # Télécharge un jeu de données de la carte, en ne gardant que les colonnes utiles.
 # Renvoie 1 en cas d'échec.
 # Usage : download_carte_dataset <url_de_base> <dataset_id> <colonnes> [filtres]
@@ -238,12 +331,33 @@ download_carte() {
 
 
 # Supprime les fichiers temporaires restants (appelée automatiquement à la fin).
+# En collecte parallèle interrompue (Ctrl+C, erreur) : arrête d'abord les jobs
+# encore en cours et attend leur fin, pour qu'aucun n'écrive après le ménage,
+# puis recopie les logs des jobs pas encore recopiés (rien n'est perdu).
 cleanup() {
-  local dir
+  local dir pid i
+  for pid in ${PIDS_JOBS[@]+"${PIDS_JOBS[@]}"}; do
+    kill -TERM -- "-${pid}" 2>/dev/null || kill "$pid" 2>/dev/null || true   # tout le groupe du job
+  done
+  for pid in ${PIDS_JOBS[@]+"${PIDS_JOBS[@]}"}; do wait "$pid" 2>/dev/null || true; done
+  if [[ -n "${DOSSIER_JOBS:-}" && -d "$DOSSIER_JOBS" ]]; then
+    for (( i = JOBS_RECOPIES; i < ${#PIDS_JOBS[@]}; i++ )); do recopier_logs_job "$i"; done
+  fi
+  PIDS_JOBS=()
+  [[ -n "${DOSSIER_JOBS:-}" ]] && rm -rf "$DOSSIER_JOBS" 2>/dev/null
   for dir in "${RAW_PATH:-}" "${METADATA_PATH:-}"; do
     [[ -n "$dir" ]] && rm -f "$dir"/.*.tmp.* 2>/dev/null
   done
   return 0
+}
+
+# Ctrl+C (INT) ou arrêt (TERM) : ménage, puis fin du script par ce même signal
+# (run.sh voit ainsi que la collecte a été interrompue).
+on_signal() {
+  trap - EXIT
+  cleanup
+  trap - "$1"
+  kill -"$1" $$
 }
 
 # =============================================================================
@@ -257,22 +371,23 @@ main() {
   log_step "ÉTAPE 1 : COLLECTE (${#DATASETS[@]} jeux de données + métadonnées)"
   log_info "Fichier de log : ${LOG_FILE#"$PROJECT_ROOT"/}"
 
-  local dataset_id
-  for dataset_id in "${DATASETS[@]}"; do
-    if ! download_dataset "$dataset_id"; then
-      log_error "Collecte interrompue : échec sur '${dataset_id}'."
-      exit 1
-    fi
-    # Les métadonnées sont un complément : un échec ne bloque pas le pipeline.
-    if ! download_metadata "$dataset_id"; then
-      log_warn "  Métadonnées non mises à jour pour '${dataset_id}' : la date SNCF affichée sera celle de la dernière collecte réussie (ou « inconnue »)."
-    fi
-  done
+  # Jeux de régularité : en parallèle (par défaut) ou l'un après l'autre.
+  # Les référentiels de la carte restent séquentiels (déjà sautés s'ils existent).
+  if [[ "${COLLECTE_PARALLELE:-1}" == "1" ]]; then
+    collecter_en_parallele || exit 1
+  else
+    collecter_en_sequence || exit 1
+  fi
 
   download_carte
 
   log_step "COLLECTE TERMINÉE AVEC SUCCÈS"
 }
 
+PIDS_JOBS=()      # PID des téléchargements en arrière-plan (collecte parallèle)
+DOSSIER_JOBS=""   # dossier temporaire de leurs logs
+JOBS_RECOPIES=0   # nombre de jobs dont les logs sont déjà recopiés
 trap cleanup EXIT
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
 main "$@"

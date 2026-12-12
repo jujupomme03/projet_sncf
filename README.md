@@ -96,9 +96,12 @@ Aucun chemin, URL ni seuil n'est écrit en dur dans le code.
   HTTP 200, fichier non vide, JSON valide, au moins un enregistrement). Une collecte
   ratée n'écrase jamais l'ancienne version valide.
 - **Logs** : `logs/pipeline_AAAAMMJJ_HHMMSS.log`, même format pour Bash et Python.
-- **Droits d'accès**, posés par `run.sh` à chaque lancement : dossiers et scripts en `750`,
-  fichiers en `640`, données brutes en `440` (lecture seule). Aucun accès pour les
-  « autres ». Sous Windows, seul l'attribut lecture seule s'applique (limite de NTFS).
+- **Droits d'accès**, posés par `run.sh` à chaque lancement : dossiers en `750`,
+  `run.sh` en `750` (seul fichier exécutable), tous les autres fichiers en `640`, y compris
+  `scripts/collect.sh` et `scripts/utils.sh` : `run.sh` lance le premier avec `bash` et
+  charge le second avec `source`, ils n'ont donc pas besoin du droit d'exécution.
+  Données brutes en `440` (lecture seule). Aucun accès pour les « autres ».
+  Sous Windows, seul l'attribut lecture seule s'applique (limite de NTFS).
 - **Réseau** : le dashboard n'écoute que sur `localhost` (Docker : port publié sur `127.0.0.1`).
 - **Docker** : utilisateur non-root, aucune capacité système, healthcheck.
 

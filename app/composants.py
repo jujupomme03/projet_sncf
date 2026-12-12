@@ -126,7 +126,7 @@ STYLE = f"""
 
 /* Menu latéral : titres de sections en petites majuscules grasses violettes, pages plus lisibles */
 [data-testid="stNavSectionHeader"],
-[data-testid="stNavSectionHeader"] * {{
+[data-testid="stNavSectionHeader"] *:not([data-testid="stIconMaterial"]) {{
   font-family: 'Montserrat', sans-serif; font-size: 0.8rem !important; font-weight: 700 !important;
   text-transform: uppercase; letter-spacing: 0.06em; color: {SNCF_VIOLET} !important;
 }}
