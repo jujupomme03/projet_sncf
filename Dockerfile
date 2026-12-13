@@ -2,7 +2,8 @@
 # Image du pipeline SNCF : collecte (Bash/curl) → prétraitement → dashboard.
 # Le conteneur lance run.sh, comme en local : une seule commande pour tout.
 # =============================================================================
-FROM python:3.12-slim
+# Image de base figée : Python 3.12.16, Debian 13 (trixie).
+FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # IN_DOCKER=1 : run.sh utilise le Python de l'image (pas de venv), écoute sur
 #   0.0.0.0 et n'essaie pas d'ouvrir de navigateur.
