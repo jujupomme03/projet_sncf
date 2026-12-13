@@ -114,6 +114,7 @@ projet_sncf/
 ├── scripts/               collect.sh (collecte), utils.sh (logs, Python)
 ├── src/                   preprocess.py, preparer_carte.py
 ├── app/                   dashboard : app.py, donnees.py, composants.py, carte.py, vues/
+├── tests/                 tests des scripts shell
 ├── data/raw/, data/processed/, logs/   générés (non versionnés)
 ├── requirements.txt       bibliothèques, versions figées
 └── Dockerfile, docker-compose.yml, .dockerignore
@@ -129,4 +130,4 @@ projet_sncf/
 | Contours des régions | IGN, INSEE, via [Opendatasoft](https://public.opendatasoft.com/explore/dataset/georef-france-region/) | Licence Ouverte 2.0 |
 | Fond de carte | © OpenStreetMap contributors, © CARTO | ODbL / conditions CARTO |
 
-Projet étudiant, sans lien officiel avec la SNCF.S
+Projet étudiant, sans lien officiel avec la SNCF.
