@@ -10,6 +10,7 @@
 # Environnement Python local (l'image installe ses propres bibliothèques)
 .venv/
 __pycache__/
+.pytest_cache/
 *.pyc
 
 # Données et logs : recréés par le pipeline (ou gardés dans un volume Docker)

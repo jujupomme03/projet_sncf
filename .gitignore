@@ -16,3 +16,6 @@ logs/*
 # Secrets
 .env
 .streamlit/secrets.toml
+
+# Tests
+.pytest_cache/

@@ -105,6 +105,35 @@ Aucun chemin, URL ni seuil n'est écrit en dur dans le code.
 - **Réseau** : le dashboard n'écoute que sur `localhost` (Docker : port publié sur `127.0.0.1`).
 - **Docker** : utilisateur non-root, aucune capacité système, healthcheck.
 
+## Tests
+
+**Tests unitaires** (pytest) : chaque fonction de calcul est testée seule, sur un petit
+tableau écrit à la main, sans API, sans réseau et sans fichier de `data/`.
+
+```bash
+.venv/Scripts/python -m pip install -r requirements-dev.txt   # une seule fois (Linux / macOS : .venv/bin/python)
+.venv/Scripts/python -m pytest
+```
+
+Dans l'image Docker (pytest n'y est pas installé par défaut : l'image reste légère) :
+
+```bash
+docker compose run --rm --no-deps --entrypoint sh dashboard -c "pip install --user -q -r requirements-dev.txt && python -m pytest"
+```
+
+- `tests/test_preprocess.py` : prétraitement (format commun, nettoyage, retrait des
+  liaisons internationales, taux, catégories de fiabilité, retards TGV, contrôles finaux) ;
+- `tests/test_donnees.py` : calculs du dashboard (agrégation sans moyenne de taux,
+  lissage sur 12 mois, causes et durées des retards, état d'alimentation), classes
+  de la carte et formatage à la française.
+
+**Tests des scripts shell** (`tests/test_scripts.sh`) : ils lancent `run.sh` et
+`collect.sh` sur une copie du projet, avec un faux `curl` qui simule les pannes de l'API.
+
+```bash
+docker compose run --rm --no-deps --entrypoint bash dashboard tests/test_scripts.sh
+```
+
 ## Structure du projet
 
 ```
@@ -114,9 +143,9 @@ projet_sncf/
 ├── scripts/               collect.sh (collecte), utils.sh (logs, Python)
 ├── src/                   preprocess.py, preparer_carte.py
 ├── app/                   dashboard : app.py, donnees.py, composants.py, carte.py, vues/
-├── tests/                 tests des scripts shell
+├── tests/                 tests unitaires (pytest) et tests des scripts shell
 ├── data/raw/, data/processed/, logs/   générés (non versionnés)
-├── requirements.txt       bibliothèques, versions figées
+├── requirements.txt       bibliothèques, versions figées (requirements-dev.txt : + pytest)
 └── Dockerfile, docker-compose.yml, .dockerignore
 ```
 
