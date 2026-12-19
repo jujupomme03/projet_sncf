@@ -1,4 +1,4 @@
-# Pipeline de données SNCF — Régularité des trains
+# Pipeline de données SNCF - Régularité des trains
 
 Pipeline automatisé sur les données ouvertes de la SNCF : collecte (Bash + curl),
 prétraitement (Python / pandas), puis tableau de bord interactif (Streamlit) sur la
@@ -8,102 +8,127 @@ Projet du M2 MOSEF (Ingénierie de code), réalisé par Justine (`jujupomme03`) 
 
 ---
 
+## Sommaire
+
+1. [Prérequis](#prérequis)
+2. [Installation et premier lancement](#installation-et-premier-lancement)
+3. [Lancement avec Docker (optionnel)](#lancement-avec-docker-optionnel)
+4. [Le pipeline](#le-pipeline)
+5. [Robustesse et gestion des erreurs](#robustesse-et-gestion-des-erreurs)
+6. [Droits d'accès](#droits-daccès)
+7. [Tests](#tests)
+8. [Structure du projet](#structure-du-projet)
+9. [Sources et licences](#sources-et-licences)
+
+---
+
 ## Prérequis
 
-- **Bash** (sous Windows : Git Bash), **curl**, **Python 3.12 ou plus récent**
-- ou bien seulement **Docker** (voir plus bas)
+Deux façons de lancer le projet, au choix :
 
-## Lancement
+| Lancement | Il faut installer |
+|---|---|
+| **En local** | **Bash** (sous Windows : Git Bash), **curl**, **Python 3.12 ou plus récent** |
+| **Avec Docker** | Seulement **Docker** (Docker Desktop sous Windows / macOS) |
+
+Pour vérifier les outils en local :
 
 ```bash
-bash run.sh        # ou : chmod +x run.sh && ./run.sh
+bash --version
+curl --version
+python --version      # ou python3 --version : 3.12 ou plus récent
 ```
 
-Une seule commande fait tout : création de l'environnement virtuel `.venv` et
-installation des bibliothèques (la première fois uniquement), collecte,
-prétraitement, puis ouverture du dashboard dans le navigateur sur
-**http://localhost:8501**. `Ctrl + C` pour l'arrêter.
+Aucune clé d'API n'est nécessaire : les données SNCF sont publiques.
 
-| Option | Effet |
-|---|---|
-| `--no-collect` | Ne retélécharge pas les données (réutilise `data/raw/`) |
-| `--maj-carte` | Retélécharge aussi les référentiels de la carte (par défaut : seulement s'ils manquent) |
-| `-h`, `--help` | Affiche l'aide |
+## Installation et premier lancement
 
-Autre port : `STREAMLIT_PORT=8502 ./run.sh`. Si le port est déjà pris, le pipeline
-s'arrête dès le début avec un message clair.
+**1. Récupérer le projet**
 
-> Désactiver la traduction automatique du navigateur sur le dashboard : elle
-> traduit par exemple « TER » en « TROIS ».
+```bash
+git clone https://github.com/jujupomme03/projet_sncf.git
+cd projet_sncf
+```
 
-## Lancement avec Docker
+**2. Lancer le pipeline**
 
-Docker (Docker Desktop sous Windows / macOS) doit être lancé. Depuis le dossier du projet :
+```bash
+bash run.sh                    
+```
+
+## Lancement avec Docker (optionnel)
+
+Docker doit être démarré (sous Windows / macOS : lancer Docker Desktop et attendre
+« Engine running »). Depuis le dossier du projet :
 
 ```bash
 docker compose up --build      # Ctrl + C pour arrêter
 ```
-
-Dashboard sur **http://localhost:8501**. Les données sont gardées entre deux
-lancements (volumes Docker).
-
-| Commande | Effet |
-|---|---|
-| `docker compose up --build -d` | Lance en arrière-plan |
-| `docker compose logs -f` | Suit les logs (mode arrière-plan) |
-| `docker compose down` | Arrête et supprime le conteneur (données gardées) |
-| `docker compose down -v` | Efface tout, données comprises |
-
-Autre port : `STREAMLIT_PORT=8502 docker compose up --build` (Bash) ou
-`$env:STREAMLIT_PORT=8502; docker compose up --build` (PowerShell).
 
 ---
 
 ## Le pipeline
 
 ```
- run.sh  (chef d'orchestre : un seul fichier de log, arrêt propre en cas d'erreur)
+ run.sh  (chef d'orchestre Bash : un seul fichier de log, arrêt propre en cas d'erreur)
    │
-   ├─ 0.     environnement Python    venv + requirements.txt (si modifié)
+   ├─ 0.     environnement Python    venv + requirements.txt (si modifié), droits, port
    ├─ 1.     scripts/collect.sh      Bash + curl   API SNCF Open Data  →  data/raw/
    ├─ 2.     src/preprocess.py       pandas        nettoyage, indicateurs →  data/processed/
    ├─ 2 bis. src/preparer_carte.py   Python        tracés des liaisons sur le réseau ferré
    └─ 3.     app/app.py              Streamlit     dashboard
 ```
 
-Environ 30 secondes au premier lancement, moins de 10 ensuite.
+| Étape | Langage | Ce qu'elle fait |
+|---|---|---|
+| 1. Collecte | Bash, curl | Télécharge les 3 jeux de régularité (TER, Intercités, TGV) depuis l'API SNCF, et les référentiels de la carte (réseau ferré, gares : API SNCF ; contours des régions : IGN / INSEE via Opendatasoft), en JSON, sans transformation. Les référentiels ne sont téléchargés que s'ils manquent. |
+| 2. Prétraitement | Python, pandas | Nettoie (types, dates, doublons, valeurs manquantes ou aberrantes), harmonise les 3 sources et calcule les indicateurs (taux, comparaisons M-1 et N-1, catégories de fiabilité). |
+| 2 bis. Carte | Python | Positionne les gares et trace chaque liaison sur les voies (algorithme de Dijkstra). Étape facultative : un échec donne un avertissement, pas un arrêt. |
+| 3. Dashboard | Python, Streamlit | Lit les CSV et affiche le tableau de bord. |
 
-**Pages du dashboard** : Synthèse du mois, Données (tableau filtrable), Dynamique
-(tendance et saisonnalité), Carte (liaisons TGV / Intercités et régions TER),
-Détails TGV (causes et durée des retards), Glossaire et méthodologie. La barre
-latérale indique si chaque jeu de données est à jour, en retard ou interrompu.
 
-**Règle de calcul** : on ne fait jamais la moyenne de taux. On additionne les
-trains, puis on recalcule les taux. Une liaison de moins de 50 trains prévus dans
-le mois n'est pas classée.
+## Robustesse et gestion des erreurs
+
+- **Arrêt propre** : `set -euo pipefail` dans tous les scripts Bash. Si une étape
+  échoue, le pipeline s'arrête avec un message clair et ne lance pas la suivante.
+- **Collecte contrôlée** : chaque fichier téléchargé passe cinq contrôles (code
+  retour de curl, réponse HTTP 200, fichier non vide, JSON valide, au moins un
+  enregistrement).
+- **Pas de données corrompues** : chaque fichier est d'abord écrit dans un fichier
+  temporaire, puis renommé. Une collecte ratée n'écrase jamais la dernière version
+  valide.
+- **Vérifications avant de commencer** : version de Python, port du dashboard libre,
+  fichiers présents avec `--no-collect`. Une erreur est signalée tout de suite,
+  avant la collecte.
+- **Étape carte facultative** : si la préparation de la carte échoue, un
+  avertissement est écrit et le reste du dashboard fonctionne.
+- **Logs lisibles** : un fichier par exécution, `logs/pipeline_AAAAMMJJ_HHMMSS.log`,
+  au même format pour Bash et Python, avec le début, la fin et le résultat de chaque
+  étape.
 
 ---
 
-## Configuration
+## Droits d'accès
 
-Tous les paramètres sont dans `config/config.env` : URL de l'API, jeux de données,
-dossiers, délais de curl, port du dashboard, seuils d'alerte et de classement.
-Aucun chemin, URL ni seuil n'est écrit en dur dans le code.
+Principe du **moindre privilège** : chacun n'a que les droits dont il a besoin.
+Les droits sont posés par `run.sh` à chaque lancement (`umask 027` pour les fichiers
+créés ensuite) ; il n'y a rien à faire à la main.
 
-## Robustesse et sécurité
+| Élément | Droits | Pourquoi |
+|---|---|---|
+| Dossiers | `750` | le propriétaire travaille, le groupe consulte, les autres n'entrent pas |
+| `run.sh` | `750` | seul fichier exécutable : l'unique point d'entrée |
+| Autres fichiers (code, CSV, logs) | `640` | lisibles par le groupe, modifiables par le seul propriétaire |
+| `data/raw/*.json` | `440` | données brutes en lecture seule, même pour le propriétaire |
 
-- **Erreurs** : `set -euo pipefail` ; chaque téléchargement est contrôlé (code curl,
-  HTTP 200, fichier non vide, JSON valide, au moins un enregistrement). Une collecte
-  ratée n'écrase jamais l'ancienne version valide.
-- **Logs** : `logs/pipeline_AAAAMMJJ_HHMMSS.log`, même format pour Bash et Python.
-- **Droits d'accès**, posés par `run.sh` à chaque lancement : dossiers en `750`,
-  `run.sh` en `750` (seul fichier exécutable), tous les autres fichiers en `640`, y compris
-  `scripts/collect.sh` et `scripts/utils.sh` : `run.sh` lance le premier avec `bash` et
-  charge le second avec `source`, ils n'ont donc pas besoin du droit d'exécution.
-  Données brutes en `440` (lecture seule). Aucun accès pour les « autres ».
-  Sous Windows, seul l'attribut lecture seule s'applique (limite de NTFS).
-- **Réseau** : le dashboard n'écoute que sur `localhost` (Docker : port publié sur `127.0.0.1`).
-- **Docker** : utilisateur non-root, aucune capacité système, healthcheck.
+- `scripts/collect.sh` et `scripts/utils.sh` sont en `640` : `run.sh` lance le
+  premier avec `bash` et charge le second avec `source`, ils n'ont donc pas besoin
+  du droit d'exécution.
+- Aucun accès pour les « autres ».
+- Les dossiers `.git` et `.venv` ne sont pas modifiés.
+- Sous Windows, seul l'attribut lecture seule s'applique (limite de NTFS) : utiliser
+  Docker pour avoir les droits Linux complets.
+
 
 ## Tests
 
